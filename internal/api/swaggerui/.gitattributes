@@ -1,0 +1,9 @@
+# Vendored assets: must stay byte-identical to the pinned tarball.
+# No line-ending conversion on checkout (core.autocrlf does not apply).
+swagger-ui-bundle.js -text
+swagger-ui.css -text
+index.css -text
+LICENSE -text
+NOTICE -text
+swagger-ui-bundle.js.LICENSE.txt -text
+favicon-32x32.png -text

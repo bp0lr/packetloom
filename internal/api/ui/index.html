@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f4f6fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b1220" media="(prefers-color-scheme: dark)">
+<title>Packetloom · Traffic Inspector</title>
+<link rel="stylesheet" href="/ui/app.css">
+<script src="/ui/app.js" defer></script>
+</head>
+<body>
+<a class="skip-link" href="#captures">Skip to requests</a>
+
+<div id="login" class="login" hidden>
+  <form id="login-form" class="login-card">
+    <div class="brand-lockup brand-lockup-login">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" focusable="false">
+          <path d="M3 12h3.5l2-5 4.2 10 2.1-5H21" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </span>
+      <div>
+        <h1 translate="no">Packetloom</h1>
+        <p class="brand-sub">Traffic capture &amp; inspection</p>
+      </div>
+    </div>
+    <label class="field-label" for="login-token">Access token</label>
+    <input id="login-token" name="token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false"
+      placeholder="Paste your access token…" aria-describedby="login-help login-error" required>
+    <p id="login-help" class="field-hint">Stored only in this browser. Need HTTPS capture? <a href="/cert" target="_blank" rel="noopener">Install the CA certificate</a>.</p>
+    <button class="primary" type="submit">Sign in</button>
+    <p id="login-error" class="error" role="alert" aria-live="polite"></p>
+  </form>
+</div>
+
+<div id="app" class="app" hidden>
+  <header class="top">
+    <div class="top-main">
+      <div class="brand-lockup">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" focusable="false">
+            <path d="M3 12h3.5l2-5 4.2 10 2.1-5H21" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </span>
+        <div>
+          <span class="brand" translate="no">Packetloom</span>
+          <span class="brand-sub">Traffic capture &amp; inspection</span>
+        </div>
+      </div>
+      <div class="top-actions">
+        <span id="access-badge" class="access-badge" hidden>Open access</span>
+        <button id="connect-agent-btn" class="cert-link" type="button" hidden>Connect agent</button>
+        <a class="cert-link" href="/cert" target="_blank" rel="noopener">CA certificate</a>
+        <label class="toggle"><input id="live" type="checkbox" checked><span>Live updates</span></label>
+        <button id="logout" class="ghost" type="button">Sign out</button>
+      </div>
+    </div>
+    <div id="stats" class="stats" aria-label="Service metrics"></div>
+  </header>
+
+  <aside class="sessions" aria-label="Sessions">
+    <div class="side-head">
+      <h2 class="side-title">Sessions</h2>
+    </div>
+    <div class="search-wrap">
+      <label class="sr-only" for="session-filter">Filter sessions</label>
+      <input id="session-filter" type="search" autocomplete="off" autocapitalize="off" spellcheck="false"
+        placeholder="Filter sessions…">
+    </div>
+    <ul id="session-list" class="session-list"></ul>
+  </aside>
+
+  <main id="captures" class="captures" aria-label="Captured requests">
+    <form id="filters" class="filters" aria-label="Request filters">
+      <div class="filter-search">
+        <label class="sr-only" for="filter-q">Search requests</label>
+        <input id="filter-q" name="q" type="search" autocomplete="off" autocapitalize="off" spellcheck="false"
+          placeholder="Search URL, headers, bodies…">
+      </div>
+      <label class="sr-only" for="filter-host">Host</label>
+      <input id="filter-host" name="host" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Host">
+      <label class="sr-only" for="filter-path">Path prefix</label>
+      <input id="filter-path" name="path_prefix" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="/path prefix">
+      <label class="sr-only" for="filter-method">Method</label>
+      <select id="filter-method" name="method">
+        <option value="">Method</option>
+        <option>GET</option><option>POST</option><option>PUT</option><option>PATCH</option><option>DELETE</option><option>OPTIONS</option><option>HEAD</option>
+      </select>
+      <label class="sr-only" for="filter-status">Status class</label>
+      <select id="filter-status" name="status_class">
+        <option value="">Status</option>
+        <option value="2">2xx</option><option value="3">3xx</option><option value="4">4xx</option><option value="5">5xx</option>
+      </select>
+      <button id="clear-filters" class="ghost" type="button">Clear</button>
+      <span id="filter-status-label" class="filter-status" aria-live="polite">Auto-applies after 1s</span>
+    </form>
+
+    <div class="list-toolbar">
+      <span id="list-summary" class="list-summary">Loading…</span>
+      <span id="list-msg" class="list-msg" role="status" aria-live="polite"></span>
+    </div>
+
+    <div class="table-wrap">
+      <table id="captures-table" aria-label="Captured requests">
+        <thead>
+          <tr>
+            <th scope="col">Time</th>
+            <th scope="col">Method</th>
+            <th scope="col">Status</th>
+            <th scope="col">URL</th>
+            <th scope="col">Type</th>
+            <th scope="col" class="num">Size</th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div id="empty-state" class="empty-state" hidden>
+        <div class="empty-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" focusable="false">
+            <path d="M4 7.5h16M4 12h16M4 16.5h10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <h3 id="empty-title">No requests found</h3>
+        <p id="empty-hint">Try adjusting the filters or wait for new traffic.</p>
+      </div>
+      <button id="more" class="ghost more" type="button" hidden>Load more requests</button>
+    </div>
+  </main>
+
+  <section id="detail" class="detail" aria-label="Request details">
+    <div class="detail-empty">
+      <div class="empty-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" focusable="false">
+          <path d="M5 5h14v14H5zM8.5 9h7M8.5 12.5h7M8.5 16h4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <h2>Select a request</h2>
+      <p>Choose a row to inspect its headers and body. Use <kbd>↑</kbd> / <kbd>↓</kbd> to move through the list.</p>
+    </div>
+  </section>
+</div>
+
+<dialog id="connect-agent-dialog" class="modal" aria-labelledby="connect-agent-title">
+  <form id="connect-agent-form" method="dialog">
+    <div class="modal-head">
+      <h2 id="connect-agent-title">Connect an agent</h2>
+      <button id="connect-agent-close" class="ghost small" type="button" aria-label="Close">Close</button>
+    </div>
+    <p class="field-hint">Create one scoped token for an agent, then copy its connection settings. The token is shown only once.</p>
+    <label for="agent-name">Agent name</label>
+    <input id="agent-name" name="agent_name" type="text" value="agent-1" autocomplete="off" spellcheck="false" required>
+    <fieldset class="perm-grid">
+      <legend>Permissions</legend>
+      <label><input id="perm-capture" type="checkbox" checked> Capture (proxy)</label>
+      <label><input id="perm-read" type="checkbox" checked> Read corpus</label>
+      <label><input id="perm-raw" type="checkbox" checked> Read raw bodies</label>
+      <label><input id="perm-active" type="checkbox" checked> Replay/probes</label>
+    </fieldset>
+    <div class="modal-row">
+      <label>Expiration
+        <select id="agent-ttl" name="ttl_seconds">
+          <option value="86400">24 hours</option>
+          <option value="604800">7 days</option>
+          <option value="2592000">30 days</option>
+        </select>
+      </label>
+      <label>Proxy port
+        <input id="agent-proxy-port" type="number" min="1" max="65535" value="8888">
+      </label>
+    </div>
+    <div class="modal-actions">
+      <button class="primary" type="submit">Create token</button>
+    </div>
+    <p id="connect-agent-error" class="error" role="alert" aria-live="polite"></p>
+    <div id="connect-agent-result" hidden>
+      <label for="agent-token-out">Token (shown once)</label>
+      <input id="agent-token-out" type="text" readonly>
+      <label for="agent-config-out">Connection snippet</label>
+      <textarea id="agent-config-out" rows="8" readonly></textarea>
+      <div class="modal-actions">
+        <button id="copy-agent-config" class="ghost" type="button">Copy config</button>
+        <button id="download-agent-config" class="ghost" type="button">Download .env</button>
+      </div>
+    </div>
+    <div class="token-list-wrap">
+      <div class="modal-head">
+        <h3>Existing tokens</h3>
+        <button id="refresh-agent-tokens" class="ghost small" type="button">Refresh</button>
+      </div>
+      <ul id="agent-token-list" class="token-list"></ul>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>

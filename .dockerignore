@@ -1,0 +1,37 @@
+# Build context excludes repository metadata, local tooling, secrets and data.
+.git
+.gitattributes
+.gitignore
+.omp
+.tools
+.tmp-sdk
+.env
+.env.*
+README.md
+docs
+# Secrets and runtime data must never enter the image.
+deploy/secrets
+deploy/test-fixture
+deploy/runtime
+deploy/ca
+deploy/backups
+deploy/config/packetloom.docker.json
+deploy/config/packetloom.local.json
+data
+backups
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.pem
+*.key
+# Local binaries and artifacts.
+bin
+/packetloom
+/packetloom.exe
+/dist
+/PROXIMOS_PASOS.md
+**/node_modules
+test
+tools
+deploy/*.local.yaml

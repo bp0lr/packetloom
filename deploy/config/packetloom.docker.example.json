@@ -1,0 +1,53 @@
+{
+  "features": [
+    "core",
+    "search",
+    "auth",
+    "scope",
+    "redaction",
+    "limits",
+    "network_guard"
+  ],
+  "data_dir": "/data",
+  "proxy_addr": "0.0.0.0:18080",
+  "api_addr": "0.0.0.0:18081",
+  "api_allowed_hosts": [
+    "127.0.0.1:18081",
+    "localhost:18081",
+    "packetloom:18081",
+    "127.0.0.1",
+    "localhost"
+  ],
+  "redaction": "on",
+  "identities": [
+    {
+      "agent_id": "agent",
+      "project_id": "lab",
+      "token_file": "/run/secrets/agent.token",
+      "permissions": [
+        "capture",
+        "read"
+      ]
+    }
+  ],
+  "projects": [
+    {
+      "id": "lab",
+      "allowed_hosts": [],
+      "allowed_cidrs": [],
+      "allow_private": false
+    }
+  ],
+  "limits": {
+    "max_concurrent_captures": 512,
+    "admission_queue": 1024,
+    "api_readers": 32,
+    "max_body_bytes": 16777216,
+    "max_ws_message_bytes": 1048576,
+    "quota_bytes": 10737418240,
+    "context_max_bytes": 65536,
+    "retention": "168h"
+  },
+  "shutdown_timeout": "30s",
+  "durability": "fast"
+}

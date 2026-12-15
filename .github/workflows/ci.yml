@@ -1,0 +1,159 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5.4.0
+        with:
+          go-version: "1.26.12"
+          cache: true
+      - name: Verify modules
+        shell: bash
+        run: go mod verify
+      - name: Format
+        shell: bash
+        run: |
+          out=$(gofmt -l .)
+          if [ -n "$out" ]; then
+            echo "$out"
+            exit 1
+          fi
+      - name: Vet
+        shell: bash
+        run: go vet ./...
+      - name: Test
+        shell: bash
+        run: go test ./...
+      - name: Race detector (Linux and Windows)
+        if: matrix.os != 'macos-latest'
+        shell: bash
+        run: go test -race ./...
+      - name: Vendored fork vet
+        shell: bash
+        working-directory: third_party/go-mitmproxy
+        run: go vet ./...
+      - name: Vendored fork test (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        working-directory: third_party/go-mitmproxy
+        run: go test ./...
+      - name: Cross-compile
+        shell: bash
+        run: |
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            GOOS=${target%/*} GOARCH=${target#*/} CGO_ENABLED=0 go build ./...
+          done
+      - name: Reference gate (hash list)
+        shell: bash
+        run: go run ./cmd/reference-gate --hashes .reference-gate.hashes
+      - name: Reference gate (full denylist on main)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          DENYLIST: ${{ secrets.REFERENCE_GATE_DENYLIST }}
+        run: |
+          if [ -z "$DENYLIST" ]; then
+            echo "REFERENCE_GATE_DENYLIST secret is required on protected branches" >&2
+            exit 1
+          fi
+          printf '%s\n' "$DENYLIST" > "$RUNNER_TEMP/denylist.txt"
+          go run ./cmd/reference-gate --denylist "$RUNNER_TEMP/denylist.txt" --hashes .reference-gate.hashes
+
+  audit:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5.4.0
+        with:
+          go-version: "1.26.12"
+          cache: true
+      - name: Install audit tools (pinned)
+        shell: bash
+        run: |
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
+          go install github.com/google/go-licenses@v1.6.0
+          go install github.com/zricethezav/gitleaks/v8@v8.30.1
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: staticcheck
+        run: staticcheck ./...
+      - name: govulncheck
+        run: govulncheck ./...
+      - name: gosec
+        run: gosec -quiet -exclude=G104 -fmt=text ./...
+      - name: go-licenses
+        run: go-licenses check ./... --allowed_licenses=MIT,BSD-2-Clause,BSD-3-Clause,Apache-2.0,ISC --ignore modernc.org/mathutil
+      - name: gitleaks
+        run: gitleaks dir . --no-banner --redact --max-target-megabytes 10
+
+  fuzz-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5.4.0
+        with:
+          go-version: "1.26.12"
+          cache: true
+      - name: Fuzz smoke (bounded)
+        shell: bash
+        run: |
+          go test -run=^$ -fuzz=FuzzParseOwnerKey -fuzztime=5s ./internal/config
+          go test -run=^$ -fuzz=FuzzParseCaptureQuery -fuzztime=5s ./internal/api
+          go test -run=^$ -fuzz=FuzzValidateCorrelationPolicies -fuzztime=5s ./internal/context
+          go test -run=^$ -fuzz=FuzzLookupJSONSelector -fuzztime=5s ./internal/context
+          go test -run=^$ -fuzz=FuzzDecode -fuzztime=5s ./internal/bodytext
+          go test -run=^$ -fuzz=FuzzAuthHeaders -fuzztime=5s ./internal/config
+          go test -run=^$ -fuzz=FuzzNormalizeReplayMutations -fuzztime=5s ./internal/agentops
+
+  history-gate:
+    # Enable on tags after the clean repository/publication cutover.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5.4.0
+        with:
+          go-version: "1.26.12"
+          cache: true
+      - name: Gitleaks history
+        run: |
+          go install github.com/zricethezav/gitleaks/v8@v8.30.1
+          "$(go env GOPATH)/bin/gitleaks" git --no-banner --redact --max-target-megabytes 10
+      - name: Reference gate (history)
+        shell: bash
+        env:
+          DENYLIST: ${{ secrets.REFERENCE_GATE_DENYLIST }}
+        run: |
+          if [ -z "$DENYLIST" ]; then
+            echo "REFERENCE_GATE_DENYLIST secret is required for release history scan" >&2
+            exit 1
+          fi
+          printf '%s\n' "$DENYLIST" > "$RUNNER_TEMP/denylist.txt"
+          go run ./cmd/reference-gate --history --denylist "$RUNNER_TEMP/denylist.txt" --hashes .reference-gate.hashes

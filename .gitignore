@@ -1,0 +1,46 @@
+# Local build artifacts
+/packetloom
+/packetloom.exe
+/dist/
+bin/
+
+# Local runtime data: never versioned.
+# The real durable volume lives in the Docker volume `packetloom-data`.
+/data/
+deploy/secrets/
+deploy/runtime/
+deploy/config/packetloom.docker.json
+deploy/config/packetloom.local.json
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Private keys and certificates (the public CA can be exported, the private one cannot).
+*.pem
+*.key
+*.crt
+deploy/ca/
+# Persistent synthetic material of the local test instance (certs, fixture
+# private CA and reports token): never versioned.
+deploy/test-fixture/
+
+# Operator local scratch / temporary dependencies
+.tmp-sdk/
+.tools/
+.omp/
+.env
+.env.*
+*.log
+/PROXIMOS_PASOS.md
+/packetloom-data/
+packetloom.key
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local volume backups (include the CA private key)
+deploy/backups/

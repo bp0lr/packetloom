@@ -1,0 +1,5040 @@
+{
+  "openapi": "3.1.0",
+  "jsonSchemaDialect": "https://spec.openapis.org/oas/3.1/dialect/base",
+  "info": {
+    "title": "Packetloom API",
+    "summary": "Packetloom capture, query, feature-gated context and active replay/probe API.",
+    "description": "Packetloom REST v1 and MCP Streamable HTTP API for captured HTTP(S)/WebSocket traffic, Context Packs, replay and minimal access-control probes.\n\nDefault profile and features: the zero-configuration default is bare features core,search (core is always implicit; search is ON). Optional features auth, tls, scope, redaction, limits, context, active, network_guard and connect_agent are OFF by default. features omitted/null means core,search; features: [] means core only; PACKETLOOM_FEATURES present empty means core only; unknown or empty feature entries fail startup; connect_agent requires auth. Public GET /v1/capabilities returns {features, auth, search, context, active, connect_agent, tls, limits, network_guard, redaction, scope} (no secrets, project IDs, limits or build metadata). Routes of disabled features return HTTP 404 with stable code feature_disabled; disabled MCP tools are not registered and are omitted from tools/list. /cert, /cert/download, /healthz, /readyz, /v1/capabilities and /ui* are always public.\n\nAuthentication: with feature auth OFF (default, open access/allow_all), no Authorization header is required for REST, MCP, /docs, /docs/, /openapi.json, /metrics or panel data; the anonymous principal has capture, read and raw (plus active only when feature active is ON) and never admin; the proxy never returns 407 and an optional Basic username sets the session label (reserved labels anonymous, panel, packetloom, packetloom-replay normalize empty); owner/token files are not read and /v1/admin/tokens* returns feature_disabled. With feature auth ON, Authorization: Bearer with an opaque agent token or the owner key is required; the project_id is derived from the credential and is never accepted as a request parameter; read enables data views; raw enables raw evidence, view=raw, raw filters, search and Context Pack correlations; active enables replay/probe; admin enables dynamic tokens. With auth ON the proxy requires Basic credentials; /docs, /docs/ and /openapi.json require a read credential via Bearer or Basic (password = key/token, username ignored); /metrics, REST, MCP and panel data require read.\n\nErrors: every JSON error uses {\"error\":{\"code\",\"message\"},\"request_id\"} with stable codes. feature_disabled maps to HTTP 404. The edge always applies secure headers and Host/Origin validation before authentication: foreign or repeated Origin returns 403 origin_forbidden; there is no CORS. With network_guard OFF (default) Host accepts loopback, IP literals and single-label hostnames and rejects dotted names (403 host_forbidden); with network_guard ON an explicit api_allowed_hosts allowlist is used (required for non-loopback API) and allowed_clients restricts client CIDRs.\n\nReplay/probe use an idempotent durable action journal: clients may send client_operation_id; responses include operation_id. Retrying the same identity returns the stored outcome without resending; a different digest is 409 conflict, unresolved/in-progress is 409, and purged evidence is 410 operation_expired. Replay/probe routes and MCP tools exist only when feature active is ON; auth ON requires read+active, auth OFF the anonymous principal has active when the feature is ON. With feature limits OFF (default) there are no policy quota, retention, truncation, admission or active rate/concurrency limits (technical guardrails remain); with limits ON defaults/validations apply and policy 429 rate_limited may be returned.\n\nDefensive headers: Cache-Control: no-store, Pragma: no-cache, X-Content-Type-Options: nosniff, X-Frame-Options: DENY, Referrer-Policy: no-referrer, Cross-Origin-Resource-Policy: same-origin, X-Request-Id and a strict Content-Security-Policy. /docs/ replaces only its document CSP to run the embedded bundle.\n\nHEAD: every GET endpoint supports HEAD with identical status and headers and no body, including errors.\n\nPagination and filters: limit 0 or absent means 50 and is clamped to 200; negative/non-numeric is 400. cursor is opaque, bounded and bound to project, filters and snapshot; misuse is 422 invalid_cursor. snapshot_seq is a commit watermark: 0 is current, future is 400, expired is 409 snapshot_invalidated.\n\nRedaction: feature redaction OFF (default) disables redaction and views expose raw data (without granting implicit raw to read when auth ON); feature redaction ON makes lists/default views replace credentials and sensitive values with [REDACTED] and requires raw for raw evidence. Context Pack correlations return only opaque HMAC scopes and require raw permission; selector values are never emitted. Feature context OFF (default) creates no ContextBuilder or correlation.hmac.key and /v1/context* returns 404 feature_disabled. Feature search OFF stops the FTS indexer, returns 404 feature_disabled on /v1/search and omits the MCP tool while preserving FTS tables/data; search always requires raw (the bare anonymous principal has raw).\n\nMCP: POST /mcp implements stateless MCP Streamable HTTP JSON-RPC 2.0; Accept must include application/json and text/event-stream. Notification without id returns 202. Tool availability follows features: traffic_search only with search, traffic_context only with context, traffic_replay/traffic_probe only with active and active permission. Tool schemas are generated and validated by the MCP SDK.",
+    "version": "v1"
+  },
+  "servers": [
+    {
+      "url": "/"
+    }
+  ],
+  "tags": [
+    {
+      "name": "system",
+      "description": "Health, availability and public capabilities."
+    },
+    {
+      "name": "captures",
+      "description": "Metadata and evidence for the HTTP(S) corpus."
+    },
+    {
+      "name": "websocket",
+      "description": "Persisted WebSocket messages."
+    },
+    {
+      "name": "context",
+      "description": "Budgeted Context Packs (feature context; 404 feature_disabled when off)."
+    },
+    {
+      "name": "ca",
+      "description": "Public CA certificate."
+    },
+    {
+      "name": "mcp",
+      "description": "MCP Streamable HTTP transport."
+    },
+    {
+      "name": "spec",
+      "description": "OpenAPI documentation."
+    },
+    {
+      "name": "docs",
+      "description": "Local Swagger UI."
+    },
+    {
+      "name": "agents",
+      "description": "Search (feature search, default on), site map, status and metrics."
+    },
+    {
+      "name": "admin",
+      "description": "Dynamic tokens (feature auth; auth ON only)."
+    },
+    {
+      "name": "active",
+      "description": "Replay and probes (feature active; read+active permission)."
+    }
+  ],
+  "paths": {
+    "/cert": {
+      "get": {
+        "tags": ["system"],
+        "summary": "Install CA certificate (HTML)",
+        "description": "Public English help page with the proxy CA certificate download link, SHA-256 fingerprint and trust instructions for macOS, Linux and Windows. The certificate is public and contains no private key.",
+        "operationId": "getCertHelp",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "HTML installation instructions and certificate download link.",
+            "content": {
+              "text/html": {
+                "schema": {"type": "string"}
+              }
+            }
+          },
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "405": {"$ref": "#/components/responses/MethodNotAllowedRead"},
+          "503": {"description": "CA provider unavailable."}
+        }
+      },
+      "head": {
+        "tags": ["system"],
+        "summary": "Install CA certificate page without body",
+        "description": "Identical to GET /cert without a body.",
+        "operationId": "headCertHelp",
+        "security": [],
+        "responses": {
+          "200": {"description": "Metadata for the certificate help page; no body."},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "405": {"$ref": "#/components/responses/MethodNotAllowedRead"}
+        }
+      }
+    },
+    "/cert/download": {
+      "get": {
+        "tags": ["system"],
+        "summary": "Download CA certificate (PEM)",
+        "description": "Public proxy CA certificate as an attachment named packetloom-ca.pem. The certificate is public and contains no private key.",
+        "operationId": "downloadCert",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Public CA certificate in PEM format.",
+            "headers": {
+              "Content-Disposition": {"description": "attachment; filename=\"packetloom-ca.pem\"", "schema": {"type": "string"}}
+            },
+            "content": {
+              "application/x-pem-file": {"schema": {"type": "string"}}
+            }
+          },
+          "403": {"$ref": "#/components/responses/Forbidden"},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "405": {"$ref": "#/components/responses/MethodNotAllowedRead"},
+          "503": {"description": "CA provider unavailable."}
+        }
+      },
+      "head": {
+        "tags": ["system"],
+        "summary": "Download CA certificate headers only",
+        "description": "Identical to GET /cert/download without a body.",
+        "operationId": "headDownloadCert",
+        "security": [],
+        "responses": {
+          "200": {"description": "Certificate headers; no body."},
+          "404": {"$ref": "#/components/responses/NotFound"},
+          "405": {"$ref": "#/components/responses/MethodNotAllowedRead"}
+        }
+      }
+    },
+    "/healthz": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Liveness",
+        "description": "Responds 200 when the process is alive. Does not query dependencies or expose versions, paths, or internal state. The query is ignored.",
+        "operationId": "getHealthz",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Process alive.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedRead"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      },
+      "head": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Bodyless liveness",
+        "description": "Identical to GET /healthz but without a body, even on errors.",
+        "operationId": "headHealthz",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Process alive; no body.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenHead"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedReadHead"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeHead"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalHead"
+          }
+        }
+      }
+    },
+    "/readyz": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Readiness",
+        "description": "Reports whether persistence and admission are operational. The query is ignored.",
+        "operationId": "getReadyz",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Persistence and admission operational.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedRead"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "description": "Persistence or admission not operational. The body is a ReadinessResponse with ready=false and reasons.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Bodyless readiness",
+        "description": "Identical to GET /readyz but without a body, even on errors.",
+        "operationId": "headReadyz",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Persistence and admission operational; no body.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenHead"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedReadHead"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeHead"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalHead"
+          },
+          "503": {
+            "description": "Persistence or admission not operational; no body.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ca.pem": {
+      "get": {
+        "tags": [
+          "ca"
+        ],
+        "summary": "Public CA certificate",
+        "description": "Returns Packetloom's public PEM certificate. With feature auth OFF (default) the anonymous principal has access; with auth ON it requires a valid Bearer of any class, but not the read permission: a capture client needs the CA to trust the proxy. Never returns the private key. An unknown query is 400.",
+        "operationId": "getCA",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "authenticated"
+        ],
+        "responses": {
+          "200": {
+            "description": "Public PEM certificate.",
+            "headers": {
+              "Content-Disposition": {
+                "$ref": "#/components/headers/InlineDisposition"
+              },
+              "Content-Length": {
+                "$ref": "#/components/headers/ContentLength"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/x-pem-file": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary",
+                  "description": "Public PEM; may contain one or more CERTIFICATE chains."
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedRead"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "head": {
+        "tags": [
+          "ca"
+        ],
+        "summary": "Bodyless public CA certificate",
+        "description": "Identical to GET /v1/ca.pem but without a body, even on errors.",
+        "operationId": "headCA",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "authenticated"
+        ],
+        "responses": {
+          "200": {
+            "description": "Public PEM certificate; no body.",
+            "headers": {
+              "Content-Disposition": {
+                "$ref": "#/components/headers/InlineDisposition"
+              },
+              "Content-Length": {
+                "$ref": "#/components/headers/ContentLength"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestHead"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedHead"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenHead"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedReadHead"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeHead"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalHead"
+          },
+          "503": {
+            "$ref": "#/components/responses/UnavailableHead"
+          }
+        }
+      }
+    },
+    "/v1/capabilities": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Effective public capabilities",
+        "description": "Public and minimal. Returns enabled feature names in canonical order and boolean flags derived from the effective feature set. Never includes secrets, project IDs, owners, paths, numeric limits or build metadata. Default profile is core,search with auth OFF.",
+        "operationId": "getCapabilities",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Effective capabilities.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Capabilities"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedRead"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      },
+      "head": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Bodyless effective public capabilities",
+        "description": "Identical to GET /v1/capabilities without a body, even on errors.",
+        "operationId": "headCapabilities",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Capabilities metadata; no body."
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenHead"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedReadHead"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeHead"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalHead"
+          }
+        }
+      }
+    },
+    "/v1/captures": {
+      "get": {
+        "tags": [
+          "captures"
+        ],
+        "summary": "List captures",
+        "description": "Lists captures in the credential's project ordered by descending sequence. Always returns the default list view (redacted when feature redaction is ON; raw payloads when redaction feature is OFF, the default); does not accept view=raw. A list filtered to another project may return 200 with empty items.",
+        "operationId": "listCaptures",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CaptureIDQuery"
+          },
+          {
+            "$ref": "#/components/parameters/HostQuery"
+          },
+          {
+            "$ref": "#/components/parameters/MethodQuery"
+          },
+          {
+            "$ref": "#/components/parameters/StatusQuery"
+          },
+          {
+            "$ref": "#/components/parameters/AgentIDQuery"
+          },
+          {
+            "$ref": "#/components/parameters/SinceQuery"
+          },
+          {
+            "$ref": "#/components/parameters/UntilQuery"
+          },
+          {
+            "$ref": "#/components/parameters/LimitQuery"
+          },
+          {
+            "$ref": "#/components/parameters/CursorQuery"
+          },
+          {
+            "$ref": "#/components/parameters/SnapshotSeqQuery"
+          },
+          {
+            "$ref": "#/components/parameters/SessionQuery"
+          },
+          {
+            "$ref": "#/components/parameters/PathPrefixQuery"
+          },
+          {
+            "$ref": "#/components/parameters/URLContainsQuery"
+          },
+          {
+            "$ref": "#/components/parameters/HostSuffixQuery"
+          },
+          {
+            "$ref": "#/components/parameters/StatusClassQuery"
+          },
+          {
+            "$ref": "#/components/parameters/ContentTypeQuery"
+          },
+          {
+            "$ref": "#/components/parameters/HeaderQuery"
+          },
+          {
+            "$ref": "#/components/parameters/ReplayOfQuery"
+          },
+          {
+            "$ref": "#/components/parameters/CaptureViewQuery"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Capture metadata page (redacted when feature redaction is ON; raw payloads when redaction feature is OFF, the default).",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CapturePage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedRead"
+          },
+          "409": {
+            "$ref": "#/components/responses/SnapshotInvalidated"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidCursor"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      },
+      "head": {
+        "tags": [
+          "captures"
+        ],
+        "summary": "Bodyless capture list",
+        "description": "Identical to GET /v1/captures but without a body, even on errors.",
+        "operationId": "headCaptures",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CaptureIDQuery"
+          },
+          {
+            "$ref": "#/components/parameters/HostQuery"
+          },
+          {
+            "$ref": "#/components/parameters/MethodQuery"
+          },
+          {
+            "$ref": "#/components/parameters/StatusQuery"
+          },
+          {
+            "$ref": "#/components/parameters/AgentIDQuery"
+          },
+          {
+            "$ref": "#/components/parameters/SinceQuery"
+          },
+          {
+            "$ref": "#/components/parameters/UntilQuery"
+          },
+          {
+            "$ref": "#/components/parameters/LimitQuery"
+          },
+          {
+            "$ref": "#/components/parameters/CursorQuery"
+          },
+          {
+            "$ref": "#/components/parameters/SnapshotSeqQuery"
+          },
+          {
+            "$ref": "#/components/parameters/SessionQuery"
+          },
+          {
+            "$ref": "#/components/parameters/PathPrefixQuery"
+          },
+          {
+            "$ref": "#/components/parameters/URLContainsQuery"
+          },
+          {
+            "$ref": "#/components/parameters/HostSuffixQuery"
+          },
+          {
+            "$ref": "#/components/parameters/StatusClassQuery"
+          },
+          {
+            "$ref": "#/components/parameters/ContentTypeQuery"
+          },
+          {
+            "$ref": "#/components/parameters/HeaderQuery"
+          },
+          {
+            "$ref": "#/components/parameters/ReplayOfQuery"
+          },
+          {
+            "$ref": "#/components/parameters/CaptureViewQuery"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Page of captures; no body.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestHead"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedHead"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenHead"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedReadHead"
+          },
+          "409": {
+            "$ref": "#/components/responses/SnapshotInvalidatedHead"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeHead"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidCursorHead"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalHead"
+          }
+        }
+      }
+    },
+    "/v1/captures/{id}": {
+      "get": {
+        "tags": [
+          "captures"
+        ],
+        "summary": "Get a capture",
+        "description": "Returns metadata for a capture in the project. Default views redact URL and headers only when feature redaction is ON; with feature redaction OFF (default) views expose raw data. view=raw returns the originals and requires raw permission (auth OFF anonymous has raw; redaction OFF does not grant implicit raw to read when auth ON); bodies remain BodyRef and are only served via /body. A foreign or nonexistent id is an indistinguishable 404.",
+        "operationId": "getCapture",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdPath"
+          },
+          {
+            "$ref": "#/components/parameters/ViewQuery"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Capture metadata.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Capture"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedRead"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      },
+      "head": {
+        "tags": [
+          "captures"
+        ],
+        "summary": "Bodyless get a capture",
+        "description": "Identical to GET /v1/captures/{id} but without a body, even on errors.",
+        "operationId": "headCapture",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdPath"
+          },
+          {
+            "$ref": "#/components/parameters/ViewQuery"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Capture metadata; no body.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestHead"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedHead"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenHead"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundHead"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedReadHead"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeHead"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalHead"
+          }
+        }
+      }
+    },
+    "/v1/captures/{id}/body": {
+      "get": {
+        "tags": [
+          "captures"
+        ],
+        "summary": "Binary HTTP evidence",
+        "description": "Serves the stored bytes of the request or response as application/octet-stream and attachment. Requires read and raw (the bare anonymous principal has both; with auth ON, redaction OFF does not grant implicit raw to read). 404 means the capture or body does not exist / does not belong to the project; 409 body_unavailable means the body is referenced but its durable copy cannot be read.",
+        "operationId": "getCaptureBody",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "read",
+          "raw"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdPath"
+          },
+          {
+            "$ref": "#/components/parameters/SideQuery"
+          },
+          {
+            "name": "decode",
+            "in": "query",
+            "required": false,
+            "description": "true decompresses according to Content-Encoding (gzip, deflate, br, zstd) up to 8 MiB; if it cannot, returns the raw bytes with X-Packetloom-Decoded: false.",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stored body bytes, with evidence metadata in headers.",
+            "headers": {
+              "Content-Disposition": {
+                "$ref": "#/components/headers/AttachmentDisposition"
+              },
+              "Content-Length": {
+                "$ref": "#/components/headers/ContentLength"
+              },
+              "X-Packetloom-Stored-Bytes": {
+                "$ref": "#/components/headers/StoredBytes"
+              },
+              "X-Packetloom-Observed-Bytes": {
+                "$ref": "#/components/headers/ObservedBytes"
+              },
+              "X-Packetloom-Truncated": {
+                "$ref": "#/components/headers/Truncated"
+              },
+              "X-Packetloom-Stored-Sha256": {
+                "$ref": "#/components/headers/StoredSHA256"
+              },
+              "X-Packetloom-Truncation-Reason": {
+                "$ref": "#/components/headers/TruncationReason"
+              },
+              "X-Packetloom-Source-Content-Type": {
+                "$ref": "#/components/headers/SourceContentType"
+              },
+              "X-Packetloom-Source-Content-Encoding": {
+                "$ref": "#/components/headers/SourceContentEncoding"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary",
+                  "description": "Stored prefix of the body; bytes are neither redacted nor transformed."
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedRead"
+          },
+          "409": {
+            "$ref": "#/components/responses/BodyUnavailable"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      },
+      "head": {
+        "tags": [
+          "captures"
+        ],
+        "summary": "Bodyless binary HTTP evidence",
+        "description": "Identical to GET /v1/captures/{id}/body: same evidence headers, status, and Content-Length, without bytes, even on errors.",
+        "operationId": "headCaptureBody",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "read",
+          "raw"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdPath"
+          },
+          {
+            "$ref": "#/components/parameters/SideQuery"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Evidence metadata; no body.",
+            "headers": {
+              "Content-Disposition": {
+                "$ref": "#/components/headers/AttachmentDisposition"
+              },
+              "Content-Length": {
+                "$ref": "#/components/headers/ContentLength"
+              },
+              "X-Packetloom-Stored-Bytes": {
+                "$ref": "#/components/headers/StoredBytes"
+              },
+              "X-Packetloom-Observed-Bytes": {
+                "$ref": "#/components/headers/ObservedBytes"
+              },
+              "X-Packetloom-Truncated": {
+                "$ref": "#/components/headers/Truncated"
+              },
+              "X-Packetloom-Stored-Sha256": {
+                "$ref": "#/components/headers/StoredSHA256"
+              },
+              "X-Packetloom-Truncation-Reason": {
+                "$ref": "#/components/headers/TruncationReason"
+              },
+              "X-Packetloom-Source-Content-Type": {
+                "$ref": "#/components/headers/SourceContentType"
+              },
+              "X-Packetloom-Source-Content-Encoding": {
+                "$ref": "#/components/headers/SourceContentEncoding"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestHead"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedHead"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenHead"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundHead"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedReadHead"
+          },
+          "409": {
+            "$ref": "#/components/responses/BodyUnavailableHead"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeHead"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalHead"
+          }
+        }
+      }
+    },
+    "/v1/captures/{id}/websocket": {
+      "get": {
+        "tags": [
+          "websocket"
+        ],
+        "summary": "List WebSocket messages",
+        "description": "Pages WS/WSS messages of a connection in ascending sequence order. Metadata and BodyRef only; the payload is obtained via .../websocket/{sequence}/body with raw permission. cursor and snapshot_seq greater than 0 cannot be combined (400).",
+        "operationId": "listWebSocketMessages",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdPath"
+          },
+          {
+            "$ref": "#/components/parameters/LimitQuery"
+          },
+          {
+            "$ref": "#/components/parameters/CursorQuery"
+          },
+          {
+            "$ref": "#/components/parameters/AfterSequenceQuery"
+          },
+          {
+            "$ref": "#/components/parameters/SnapshotSeqQuery"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Page of WS/WSS messages.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebSocketPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedRead"
+          },
+          "409": {
+            "$ref": "#/components/responses/SnapshotInvalidated"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidCursor"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      },
+      "head": {
+        "tags": [
+          "websocket"
+        ],
+        "summary": "Bodyless WebSocket message list",
+        "description": "Identical to GET /v1/captures/{id}/websocket but without a body, even on errors.",
+        "operationId": "headWebSocketMessages",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdPath"
+          },
+          {
+            "$ref": "#/components/parameters/LimitQuery"
+          },
+          {
+            "$ref": "#/components/parameters/CursorQuery"
+          },
+          {
+            "$ref": "#/components/parameters/AfterSequenceQuery"
+          },
+          {
+            "$ref": "#/components/parameters/SnapshotSeqQuery"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Page of WS/WSS messages; no body.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestHead"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedHead"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenHead"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundHead"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedReadHead"
+          },
+          "409": {
+            "$ref": "#/components/responses/SnapshotInvalidatedHead"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeHead"
+          },
+          "422": {
+            "$ref": "#/components/responses/InvalidCursorHead"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalHead"
+          }
+        }
+      }
+    },
+    "/v1/captures/{id}/websocket/{sequence}/body": {
+      "get": {
+        "tags": [
+          "websocket"
+        ],
+        "summary": "Binary WebSocket payload",
+        "description": "Serves the stored payload of a WS/WSS message as an octet-stream attachment. Requires read and raw. 404 = nonexistent or foreign message/capture; 409 body_unavailable = referenced payload unreadable.",
+        "operationId": "getWebSocketMessageBody",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "read",
+          "raw"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdPath"
+          },
+          {
+            "$ref": "#/components/parameters/SequencePath"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Stored payload of the WS/WSS message.",
+            "headers": {
+              "Content-Disposition": {
+                "$ref": "#/components/headers/AttachmentDisposition"
+              },
+              "Content-Length": {
+                "$ref": "#/components/headers/ContentLength"
+              },
+              "X-Packetloom-Ws-Sequence": {
+                "$ref": "#/components/headers/WsSequence"
+              },
+              "X-Packetloom-Stored-Bytes": {
+                "$ref": "#/components/headers/StoredBytes"
+              },
+              "X-Packetloom-Observed-Bytes": {
+                "$ref": "#/components/headers/ObservedBytes"
+              },
+              "X-Packetloom-Truncated": {
+                "$ref": "#/components/headers/Truncated"
+              },
+              "X-Packetloom-Stored-Sha256": {
+                "$ref": "#/components/headers/StoredSHA256"
+              },
+              "X-Packetloom-Truncation-Reason": {
+                "$ref": "#/components/headers/TruncationReason"
+              },
+              "X-Packetloom-Source-Content-Type": {
+                "$ref": "#/components/headers/SourceContentType"
+              },
+              "X-Packetloom-Source-Content-Encoding": {
+                "$ref": "#/components/headers/SourceContentEncoding"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedRead"
+          },
+          "409": {
+            "$ref": "#/components/responses/BodyUnavailable"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      },
+      "head": {
+        "tags": [
+          "websocket"
+        ],
+        "summary": "Bodyless binary WebSocket payload",
+        "description": "Identical to GET /v1/captures/{id}/websocket/{sequence}/body: same headers and status, without bytes, even on errors.",
+        "operationId": "headWebSocketMessageBody",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "read",
+          "raw"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdPath"
+          },
+          {
+            "$ref": "#/components/parameters/SequencePath"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Payload metadata; no body.",
+            "headers": {
+              "Content-Disposition": {
+                "$ref": "#/components/headers/AttachmentDisposition"
+              },
+              "Content-Length": {
+                "$ref": "#/components/headers/ContentLength"
+              },
+              "X-Packetloom-Ws-Sequence": {
+                "$ref": "#/components/headers/WsSequence"
+              },
+              "X-Packetloom-Stored-Bytes": {
+                "$ref": "#/components/headers/StoredBytes"
+              },
+              "X-Packetloom-Observed-Bytes": {
+                "$ref": "#/components/headers/ObservedBytes"
+              },
+              "X-Packetloom-Truncated": {
+                "$ref": "#/components/headers/Truncated"
+              },
+              "X-Packetloom-Stored-Sha256": {
+                "$ref": "#/components/headers/StoredSHA256"
+              },
+              "X-Packetloom-Truncation-Reason": {
+                "$ref": "#/components/headers/TruncationReason"
+              },
+              "X-Packetloom-Source-Content-Type": {
+                "$ref": "#/components/headers/SourceContentType"
+              },
+              "X-Packetloom-Source-Content-Encoding": {
+                "$ref": "#/components/headers/SourceContentEncoding"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestHead"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedHead"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenHead"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundHead"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedReadHead"
+          },
+          "409": {
+            "$ref": "#/components/responses/BodyUnavailableHead"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeHead"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalHead"
+          }
+        }
+      }
+    },
+    "/v1/captures/{id}/context": {
+      "post": {
+        "tags": [
+          "context"
+        ],
+        "summary": "Context Pack for one capture (JSON request)",
+        "description": "Same as GET /v1/captures/{id}/context but accepts a ContextRequest JSON body including optional correlations. Requires feature context; when OFF returns HTTP 404 feature_disabled. Correlations require raw permission (403 otherwise; redaction feature OFF does not grant implicit raw to read when auth is ON).",
+        "operationId": "postCaptureContext",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdPath"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContextRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Context Pack (redacted when feature redaction is ON; raw when redaction feature is OFF; requires feature context).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContextPack"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/SnapshotInvalidated"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "context"
+        ],
+        "summary": "Context Pack for a capture",
+        "description": "Builds a deterministic and budgeted Context Pack for a capture in the project (redacted when feature redaction is ON; raw when redaction feature is OFF). Requires feature context; when OFF returns HTTP 404 feature_disabled and no correlation.hmac.key is created. budget_bytes and max_captures are clamped to their maximums; negative values are 400. Expired snapshot_seq is 409.",
+        "operationId": "getCaptureContext",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdPath"
+          },
+          {
+            "$ref": "#/components/parameters/BudgetBytesQuery"
+          },
+          {
+            "$ref": "#/components/parameters/MaxCapturesQuery"
+          },
+          {
+            "$ref": "#/components/parameters/SnapshotSeqQuery"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Context Pack (redacted when feature redaction is ON; raw when redaction feature is OFF; requires feature context).",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContextPack"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedRead"
+          },
+          "409": {
+            "$ref": "#/components/responses/SnapshotInvalidated"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      },
+      "head": {
+        "tags": [
+          "context"
+        ],
+        "summary": "Bodyless Context Pack for a capture",
+        "description": "Identical to GET /v1/captures/{id}/context but without a body, even on errors. Requires feature context; 404 feature_disabled when OFF.",
+        "operationId": "headCaptureContext",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdPath"
+          },
+          {
+            "$ref": "#/components/parameters/BudgetBytesQuery"
+          },
+          {
+            "$ref": "#/components/parameters/MaxCapturesQuery"
+          },
+          {
+            "$ref": "#/components/parameters/SnapshotSeqQuery"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Context Pack; no body (redacted when feature redaction is ON; raw when redaction feature is OFF; requires feature context).",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestHead"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedHead"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenHead"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundHead"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedReadHead"
+          },
+          "409": {
+            "$ref": "#/components/responses/SnapshotInvalidatedHead"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeHead"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalHead"
+          }
+        }
+      }
+    },
+    "/v1/context": {
+      "post": {
+        "tags": [
+          "context"
+        ],
+        "summary": "Context Pack for a filtered snapshot (JSON request)",
+        "description": "Same as GET /v1/context but accepts a ContextRequest JSON body including optional correlations. Requires feature context; when OFF returns HTTP 404 feature_disabled. Correlations require raw permission (403 otherwise; redaction feature OFF does not grant implicit raw to read when auth is ON).",
+        "operationId": "postContext",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "read"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ContextRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Context Pack (redacted when feature redaction is ON; raw when redaction feature is OFF; requires feature context).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContextPack"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/SnapshotInvalidated"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "context"
+        ],
+        "summary": "Context Pack for the filtered snapshot",
+        "description": "Builds a Context Pack over the snapshot defined by the capture filters. Requires feature context; when OFF returns HTTP 404 feature_disabled and no correlation.hmac.key is created. Does not accept limit or cursor; an unknown parameter is 400. budget_bytes and max_captures are clamped; negative values are 400. Expired snapshot_seq is 409.",
+        "operationId": "getContext",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CaptureIDQuery"
+          },
+          {
+            "$ref": "#/components/parameters/HostQuery"
+          },
+          {
+            "$ref": "#/components/parameters/MethodQuery"
+          },
+          {
+            "$ref": "#/components/parameters/StatusQuery"
+          },
+          {
+            "$ref": "#/components/parameters/AgentIDQuery"
+          },
+          {
+            "$ref": "#/components/parameters/SinceQuery"
+          },
+          {
+            "$ref": "#/components/parameters/UntilQuery"
+          },
+          {
+            "$ref": "#/components/parameters/BudgetBytesQuery"
+          },
+          {
+            "$ref": "#/components/parameters/MaxCapturesQuery"
+          },
+          {
+            "$ref": "#/components/parameters/SnapshotSeqQuery"
+          },
+          {
+            "$ref": "#/components/parameters/SessionQuery"
+          },
+          {
+            "$ref": "#/components/parameters/PathPrefixQuery"
+          },
+          {
+            "$ref": "#/components/parameters/URLContainsQuery"
+          },
+          {
+            "$ref": "#/components/parameters/HostSuffixQuery"
+          },
+          {
+            "$ref": "#/components/parameters/StatusClassQuery"
+          },
+          {
+            "$ref": "#/components/parameters/ContentTypeQuery"
+          },
+          {
+            "$ref": "#/components/parameters/HeaderQuery"
+          },
+          {
+            "$ref": "#/components/parameters/ReplayOfQuery"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Context Pack for the filtered snapshot (redacted when feature redaction is ON; raw when redaction feature is OFF; requires feature context).",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ContextPack"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedRead"
+          },
+          "409": {
+            "$ref": "#/components/responses/SnapshotInvalidated"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      },
+      "head": {
+        "tags": [
+          "context"
+        ],
+        "summary": "Bodyless Context Pack for the filtered snapshot",
+        "description": "Identical to GET /v1/context but without a body, even on errors. Requires feature context; 404 feature_disabled when OFF.",
+        "operationId": "headContext",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CaptureIDQuery"
+          },
+          {
+            "$ref": "#/components/parameters/HostQuery"
+          },
+          {
+            "$ref": "#/components/parameters/MethodQuery"
+          },
+          {
+            "$ref": "#/components/parameters/StatusQuery"
+          },
+          {
+            "$ref": "#/components/parameters/AgentIDQuery"
+          },
+          {
+            "$ref": "#/components/parameters/SinceQuery"
+          },
+          {
+            "$ref": "#/components/parameters/UntilQuery"
+          },
+          {
+            "$ref": "#/components/parameters/BudgetBytesQuery"
+          },
+          {
+            "$ref": "#/components/parameters/MaxCapturesQuery"
+          },
+          {
+            "$ref": "#/components/parameters/SnapshotSeqQuery"
+          },
+          {
+            "$ref": "#/components/parameters/SessionQuery"
+          },
+          {
+            "$ref": "#/components/parameters/PathPrefixQuery"
+          },
+          {
+            "$ref": "#/components/parameters/URLContainsQuery"
+          },
+          {
+            "$ref": "#/components/parameters/HostSuffixQuery"
+          },
+          {
+            "$ref": "#/components/parameters/StatusClassQuery"
+          },
+          {
+            "$ref": "#/components/parameters/ContentTypeQuery"
+          },
+          {
+            "$ref": "#/components/parameters/HeaderQuery"
+          },
+          {
+            "$ref": "#/components/parameters/ReplayOfQuery"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Context Pack; no body (redacted when feature redaction is ON; raw when redaction feature is OFF; requires feature context).",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestHead"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedHead"
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenHead"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedReadHead"
+          },
+          "409": {
+            "$ref": "#/components/responses/SnapshotInvalidatedHead"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeHead"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFoundHead"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalHead"
+          }
+        }
+      }
+    },
+    "/mcp": {
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "summary": "MCP Streamable HTTP",
+        "description": "Stateless MCP Streamable HTTP transport, JSON-RPC 2.0. POST only; other methods return 405 JSON with Allow: POST. Body must be application/json and Accept must include application/json and text/event-stream. A JSON-RPC notification (no id) returns 202 with no body. A call returns 200 text/event-stream with JSON-RPC events. initialize -> notifications/initialized -> tools/list and tools/call. With feature auth OFF (default) no Authorization header is required and the anonymous principal has capture, read, raw (plus active when feature active is ON); with auth ON Bearer with read is required. Tools are registered conditionally: traffic_search only when feature search is ON; traffic_context only when feature context is ON; traffic_replay and traffic_probe only when feature active is ON and the caller has read+active (auth ON) or anonymous active (auth OFF). Read-only tools do not accept project_id; tool JSON Schemas are generated by the MCP SDK. SDK transport errors use text/plain; JSON-RPC errors use JSON-RPC envelopes, not the REST envelope.",
+        "operationId": "postMCP",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/McpProtocolVersionHeader"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "description": "A JSON-RPC 2.0 message. A batch is not supported by the current protocol and produces 400 text/plain.",
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpJSONRPCRequest"
+              },
+              "example": {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                  "protocolVersion": "2025-06-18",
+                  "capabilities": {},
+                  "clientInfo": {
+                    "name": "packetloom-swagger",
+                    "version": "v1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "JSON-RPC response for a call, as text/event-stream; each data event contains a JSON-RPC message. Packetloom does not enable the SDK's JSON success variant; JSON-RPC errors retain their own envelope.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string",
+                  "description": "SSE stream; each data block is a serialized McpJSONRPCMessage."
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Notification accepted; no body.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            }
+          },
+          "400": {
+            "description": "Transport or payload error: Accept missing application/json and text/event-stream, empty or malformed body, unsupported batch, or inconsistent MCP header. The SDK uses text/plain for most cases; some JSON-RPC errors use application/json with status 400.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpJSONRPCResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedMCP"
+          },
+          "413": {
+            "description": "Body over the limit. The middleware responds JSON when Content-Length anticipates it; the SDK responds text/plain if MaxBytesReader detects it during reading.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Content-Type other than application/json; text/plain response from the SDK.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal transport or server failure; text/plain from the SDK or the JSON envelope from the recovery middleware.",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "tags": [
+          "spec"
+        ],
+        "summary": "OpenAPI document",
+        "description": "Serves this embedded OpenAPI 3.1.0 document. Public when feature auth is OFF (default open access). With feature auth ON it requires a read credential (Bearer or Basic with password = key/token, username ignored). It never queries store or injects environment values. Cache-Control: no-store is inherited.",
+        "operationId": "getOpenAPISpec",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OpenAPI 3.1.0 document.",
+            "headers": {
+              "Content-Length": {
+                "$ref": "#/components/headers/ContentLength"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenAPIDocument"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedRead"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      },
+      "head": {
+        "tags": [
+          "spec"
+        ],
+        "summary": "Bodyless OpenAPI document",
+        "description": "Same as GET /openapi.json without body, including errors.",
+        "operationId": "headOpenAPISpec",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Document metadata; no body.",
+            "headers": {
+              "Content-Length": {
+                "$ref": "#/components/headers/ContentLength"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenHead"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedReadHead"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeHead"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalHead"
+          }
+        }
+      }
+    },
+    "/docs": {
+      "get": {
+        "tags": [
+          "docs"
+        ],
+        "summary": "Redirect to the UI",
+        "description": "Permanently redirects to /docs/ so relative Swagger UI assets resolve. Public when feature auth is OFF (default); with feature auth ON it requires a read credential via Bearer or Basic (password = key/token, username ignored).",
+        "operationId": "getDocsRedirect",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "308": {
+            "description": "Permanent redirect to /docs/.",
+            "headers": {
+              "Location": {
+                "$ref": "#/components/headers/LocationDocs"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedRead"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      },
+      "head": {
+        "tags": [
+          "docs"
+        ],
+        "summary": "Bodyless redirect to the UI",
+        "description": "Same as GET /docs without body.",
+        "operationId": "headDocsRedirect",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "308": {
+            "description": "Permanent redirect to /docs/; no body.",
+            "headers": {
+              "Location": {
+                "$ref": "#/components/headers/LocationDocs"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenHead"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedReadHead"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeHead"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalHead"
+          }
+        }
+      }
+    },
+    "/docs/": {
+      "get": {
+        "tags": [
+          "docs"
+        ],
+        "summary": "Local Swagger UI",
+        "description": "Serves the embedded local Swagger UI with an HTML-only CSP. Public when feature auth is OFF (default); with feature auth ON it requires a read credential via Bearer or Basic (password = key/token, username ignored) so the browser prompt works; unknown assets return 404 JSON.",
+        "operationId": "getDocsUI",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Swagger UI HTML with local configuration.",
+            "headers": {
+              "Content-Security-Policy": {
+                "$ref": "#/components/headers/DocsCSP"
+              },
+              "Content-Length": {
+                "$ref": "#/components/headers/ContentLength"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedRead"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          }
+        }
+      },
+      "head": {
+        "tags": [
+          "docs"
+        ],
+        "summary": "Bodyless local Swagger UI",
+        "description": "Same as GET /docs/ with no body, including errors.",
+        "operationId": "headDocsUI",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          },
+          {
+            "basicAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Swagger UI HTML; no body.",
+            "headers": {
+              "Content-Security-Policy": {
+                "$ref": "#/components/headers/DocsCSP"
+              },
+              "Content-Length": {
+                "$ref": "#/components/headers/ContentLength"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            }
+          },
+          "403": {
+            "$ref": "#/components/responses/ForbiddenHead"
+          },
+          "405": {
+            "$ref": "#/components/responses/MethodNotAllowedReadHead"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeHead"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalHead"
+          }
+        }
+      }
+    },
+    "/v1/status": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Operational status",
+        "description": "Readiness, in-flight captures, admission, quota (0 = unlimited when feature limits is OFF; policy defaults apply when ON), DB/WAL/FTS, active operations and search index lag (indexer runs only when feature search is ON). With feature auth OFF default, public because the anonymous principal has read.",
+        "operationId": "getStatus",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "read"
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Prometheus metrics",
+        "description": "Text exposure of the service metrics. With feature auth OFF (default) the anonymous principal has read and the endpoint is public; with feature auth ON it requires a read credential.",
+        "operationId": "getMetrics",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "read"
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/search": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Full-text search",
+        "description": "FTS5 over URL, headers and text bodies. Available only when feature search is ON (default); when OFF returns HTTP 404 feature_disabled and no indexer runs (existing FTS tables/data are preserved). Requires read+raw because the index stores raw corpus values (the bare anonymous principal has raw); returns compact rows with snippets.",
+        "operationId": "search",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "read",
+          "raw"
+        ],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Text (literal phrase; with raw=true, FTS5 syntax).",
+            "schema": {
+              "type": "string",
+              "maxLength": 512
+            }
+          },
+          {
+            "name": "raw",
+            "in": "query",
+            "required": false,
+            "description": "FTS5 syntax (prefixes, AND/OR/NOT). Requires raw permission.",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "field",
+            "in": "query",
+            "required": false,
+            "description": "Comma-separated columns: url, req_headers, req_body, resp_headers, resp_body.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/SessionQuery"
+          },
+          {
+            "$ref": "#/components/parameters/HostQuery"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "1-100.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "next_cursor from the previous page.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/hosts": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Per-host site map",
+        "description": "Per-host captures, statuses, methods, sessions, detected technologies and top paths.",
+        "operationId": "listHosts",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "read"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/SessionQuery"
+          },
+          {
+            "$ref": "#/components/parameters/HostSuffixQuery"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/sessions": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "summary": "Sessions with counts",
+        "description": "Project sessions (most recent first) with captures, hosts, errors, replays, and first/last activity. Empty session groups captures without a session.",
+        "operationId": "listSessions",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "read"
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/admin/tokens": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List dynamic tokens",
+        "description": "Project tokens (without secret). Available only when feature auth is ON (requires admin permission; owner or admin identity); when auth is OFF returns HTTP 404 feature_disabled and the anonymous principal never has admin.",
+        "operationId": "listTokens",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "admin"
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Issue dynamic token",
+        "description": "Body {agent_id, permissions[], ttl_seconds}. The token is returned only once; it cannot include admin. Requires feature auth ON and admin permission (owner or admin identity); when auth is OFF returns HTTP 404 feature_disabled.",
+        "operationId": "issueToken",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "admin"
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/admin/tokens/{id}": {
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "Revoke dynamic token",
+        "description": "Stops authenticating immediately and closes its proxy connections. Requires feature auth ON and admin permission; when auth is OFF returns HTTP 404 feature_disabled.",
+        "operationId": "revokeToken",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "admin"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdPath"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/v1/captures/{id}/replay": {
+      "post": {
+        "tags": [
+          "active"
+        ],
+        "summary": "Replay with mutations",
+        "description": "Resends the capture to the same host through the proxy (captured with replay_of) and returns a bounded response and diff. Requires feature active; when OFF returns HTTP 404 feature_disabled and no active engine exists. With auth ON requires read+active; with auth OFF the anonymous principal has active when the feature is ON and never admin. With feature limits OFF the active rate/concurrency limiter is a no-op (no policy 429). Accepts an optional client_operation_id; the response includes operation_id. Idempotent retries do not resend; conflict/pending state is 409 and purged evidence is 410 operation_expired.",
+        "operationId": "replayCapture",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "read",
+          "active"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdPath"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "429": {
+            "description": "Replay quota exceeded when feature limits is ON (Retry-After: 1). The limiter is a no-op when limits is OFF."
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/captures/{id}/probe": {
+      "post": {
+        "tags": [
+          "active"
+        ],
+        "summary": "Access control probe",
+        "description": "Templates auth_strip, method_swap, id_swap. Heuristic flags. Requires feature active; when OFF returns HTTP 404 feature_disabled and no active engine exists. With auth ON requires read+active; with auth OFF the anonymous principal has active when the feature is ON and never admin. With feature limits OFF the active rate/concurrency limiter is a no-op and probeConcurrency remains a technical guardrail. Accepts an optional client_operation_id; the response includes operation_id and retries are idempotent (409 conflict/pending, 410 operation_expired).",
+        "operationId": "probeCapture",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-packetloom-permissions": [
+          "read",
+          "active"
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdPath"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/XRequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/Internal"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          },
+          "429": {
+            "description": "Replay quota exceeded when feature limits is ON (Retry-After: 1). The limiter is a no-op when limits is OFF."
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "opaque",
+        "description": "Agent token or owner key in Authorization: Bearer <token> when feature auth is ON. Project and permissions come from the credential. With feature auth OFF (default open access) the anonymous principal is injected and no Authorization header is required; the bare principal has capture, read, raw (plus active when feature active is ON) and never admin."
+      },
+      "basicAuth": {
+        "type": "http",
+        "scheme": "basic",
+        "description": "Docs/openapi browser prompt when feature auth is ON: password is the owner key or configured/dynamic token; username is ignored. With feature auth OFF docs and openapi are public without credentials."
+      }
+    },
+    "parameters": {
+      "IdPath": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Opaque capture or message identifier; it is not a path. Separators, control characters, and spaces are rejected. Use a real id obtained from GET /v1/captures or a previous response; no predefined example value exists.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "SequencePath": {
+        "name": "sequence",
+        "in": "path",
+        "required": true,
+        "description": "WebSocket message sequence within the parent capture. Use a real value obtained from GET /v1/captures/{id}/websocket.",
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        }
+      },
+      "SideQuery": {
+        "name": "side",
+        "in": "query",
+        "required": true,
+        "description": "HTTP body direction.",
+        "schema": {
+          "$ref": "#/components/schemas/BodySide"
+        }
+      },
+      "CaptureIDQuery": {
+        "name": "capture_id",
+        "in": "query",
+        "required": false,
+        "description": "Exact capture match. In lists, a capture from another project produces an empty 200 page.",
+        "schema": {
+          "type": "string",
+          "maxLength": 256
+        }
+      },
+      "HostQuery": {
+        "name": "host",
+        "in": "query",
+        "required": false,
+        "description": "Exact host match on the effective URL; no wildcards.",
+        "schema": {
+          "type": "string",
+          "maxLength": 255
+        }
+      },
+      "MethodQuery": {
+        "name": "method",
+        "in": "query",
+        "required": false,
+        "description": "Exact case-sensitive match on the observed HTTP method.",
+        "schema": {
+          "type": "string",
+          "maxLength": 16
+        }
+      },
+      "StatusQuery": {
+        "name": "status",
+        "in": "query",
+        "required": false,
+        "description": "Exact response code.",
+        "schema": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 100,
+          "maximum": 599
+        }
+      },
+      "AgentIDQuery": {
+        "name": "agent_id",
+        "in": "query",
+        "required": false,
+        "description": "Identifier of the agent that captured.",
+        "schema": {
+          "type": "string",
+          "maxLength": 128
+        }
+      },
+      "SinceQuery": {
+        "name": "since",
+        "in": "query",
+        "required": false,
+        "description": "Inclusive start on started_at, in RFC3339.",
+        "schema": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "UntilQuery": {
+        "name": "until",
+        "in": "query",
+        "required": false,
+        "description": "Exclusive end on started_at, in RFC3339. Must be after since.",
+        "schema": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "LimitQuery": {
+        "name": "limit",
+        "in": "query",
+        "required": false,
+        "description": "Page size. Absent or 0 uses 50; a value greater than 200 is clamped to 200 (not an error); negative or non-numeric is 400.",
+        "schema": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 0,
+          "default": 50
+        }
+      },
+      "CursorQuery": {
+        "name": "cursor",
+        "in": "query",
+        "required": false,
+        "description": "Opaque cursor from a previous page. It is bound to the project, filters, and snapshot, and does not grant authorization.",
+        "schema": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "SnapshotSeqQuery": {
+        "name": "snapshot_seq",
+        "in": "query",
+        "required": false,
+        "description": "Commit watermark, not Capture.sequence. 0 or absent is the current snapshot; a future value is 400; one expired by retention is 409. It cannot be combined with a non-empty cursor.",
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        }
+      },
+      "ViewQuery": {
+        "name": "view",
+        "in": "query",
+        "required": false,
+        "description": "View selector. Empty selects the default view: redacted when feature redaction is ON; raw payloads when feature redaction is OFF (default). raw explicitly returns originals and requires raw permission (auth OFF anonymous has raw; redaction OFF does not grant implicit raw to read when auth is ON); any other value is 400.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "",
+            "redacted",
+            "raw"
+          ],
+          "default": "redacted"
+        }
+      },
+      "AfterSequenceQuery": {
+        "name": "after_sequence",
+        "in": "query",
+        "required": false,
+        "description": "Returns only messages with sequence greater than this value.",
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        }
+      },
+      "BudgetBytesQuery": {
+        "name": "budget_bytes",
+        "in": "query",
+        "required": false,
+        "description": "Pack byte budget. 0 uses the builder default; clamped to 1 MiB; negative is 400.",
+        "schema": {
+          "type": "integer",
+          "format": "int64",
+          "minimum": 0
+        }
+      },
+      "MaxCapturesQuery": {
+        "name": "max_captures",
+        "in": "query",
+        "required": false,
+        "description": "Maximum enumerated captures. 0 uses the builder default; clamped to 2000; negative is 400.",
+        "schema": {
+          "type": "integer",
+          "format": "int32",
+          "minimum": 0
+        }
+      },
+      "McpProtocolVersionHeader": {
+        "name": "MCP-Protocol-Version",
+        "in": "header",
+        "required": false,
+        "description": "Optional MCP protocol version. If sent, it must be supported by the SDK; an unsupported version produces 400 text/plain.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "SessionQuery": {
+        "name": "session",
+        "in": "query",
+        "required": false,
+        "description": "Session label (proxy username), exact match.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[a-z0-9._-]{1,64}$"
+        }
+      },
+      "PathPrefixQuery": {
+        "name": "path_prefix",
+        "in": "query",
+        "required": false,
+        "description": "URL path prefix, e.g. /api/.",
+        "schema": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "URLContainsQuery": {
+        "name": "url_contains",
+        "in": "query",
+        "required": false,
+        "description": "Substring of the full URL. Requires raw permission (scans query values that the view redacts); without raw use path_prefix.",
+        "schema": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "HostSuffixQuery": {
+        "name": "host_suffix",
+        "in": "query",
+        "required": false,
+        "description": "Host or parent domain (includes subdomains).",
+        "schema": {
+          "type": "string",
+          "maxLength": 255
+        }
+      },
+      "StatusClassQuery": {
+        "name": "status_class",
+        "in": "query",
+        "required": false,
+        "description": "Status class 1-5 (or 1xx-5xx).",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "ContentTypeQuery": {
+        "name": "content_type",
+        "in": "query",
+        "required": false,
+        "description": "Response Content-Type prefix.",
+        "schema": {
+          "type": "string",
+          "maxLength": 128
+        }
+      },
+      "HeaderQuery": {
+        "name": "header",
+        "in": "query",
+        "required": false,
+        "description": "Header name, or name:value (value contains). When feature redaction is ON and the caller lacks raw permission, name:value is rejected for headers whose value is redacted (Authorization, Cookie, Location...).",
+        "schema": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "ReplayOfQuery": {
+        "name": "replay_of",
+        "in": "query",
+        "required": false,
+        "description": "Only replays/probes of this capture.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "CaptureViewQuery": {
+        "name": "view",
+        "in": "query",
+        "required": false,
+        "description": "compact: one line per capture.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "compact",
+            "full"
+          ]
+        }
+      }
+    },
+    "headers": {
+      "XRequestId": {
+        "description": "Request identifier. An incoming value is reused only if it is a bounded token [A-Za-z0-9._-]{1,64}.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "ContentLength": {
+        "description": "Exact byte length of the body that would follow in a GET response; on HEAD it describes the body a GET would return.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        }
+      },
+      "AttachmentDisposition": {
+        "description": "Always attachment with a sanitized filename.",
+        "schema": {
+          "type": "string"
+        },
+        "example": "attachment; filename=\"capture-<id>-request.bin\""
+      },
+      "InlineDisposition": {
+        "description": "inline with filename packetloom-ca.pem.",
+        "schema": {
+          "type": "string"
+        },
+        "example": "inline; filename=\"packetloom-ca.pem\""
+      },
+      "StoredBytes": {
+        "description": "Number of stored bytes (prefix length).",
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        }
+      },
+      "ObservedBytes": {
+        "description": "Total bytes observed in that direction, including those not stored.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        }
+      },
+      "Truncated": {
+        "description": "true if observed_bytes > stored_bytes.",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "true",
+            "false"
+          ]
+        }
+      },
+      "StoredSHA256": {
+        "description": "Lowercase hex SHA-256 of the stored bytes. Absent if no evidence was stored.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "TruncationReason": {
+        "description": "Truncation reason declared by capture (for example max_stored_bytes or ws_message_limit). Absent if not applicable.",
+        "schema": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "SourceContentType": {
+        "description": "Observed Content-Type of the original body, sanitized. Absent if invalid or unknown.",
+        "schema": {
+          "type": "string",
+          "maxLength": 256
+        }
+      },
+      "SourceContentEncoding": {
+        "description": "Observed Content-Encoding of the original body. Absent if invalid or unknown.",
+        "schema": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "WsSequence": {
+        "description": "Sequence of the served WebSocket message.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        }
+      },
+      "WWWAuthenticate": {
+        "description": "Bearer challenge on 401 responses.",
+        "schema": {
+          "type": "string"
+        },
+        "example": "Bearer realm=\"packetloom\""
+      },
+      "AllowRead": {
+        "description": "Allowed methods for read routes.",
+        "schema": {
+          "type": "string"
+        },
+        "example": "GET, HEAD"
+      },
+      "AllowMCP": {
+        "description": "Allowed method for the stateless MCP transport.",
+        "schema": {
+          "type": "string"
+        },
+        "example": "POST"
+      },
+      "LocationDocs": {
+        "description": "Redirect target.",
+        "schema": {
+          "type": "string"
+        },
+        "example": "/docs/"
+      },
+      "DocsCSP": {
+        "description": "CSP specific to the local HTML UI; does not apply to the API or binaries.",
+        "schema": {
+          "type": "string"
+        },
+        "example": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "400 invalid_argument: malformed, out-of-range, unknown, or repeated parameter; invalid view; negative budget.",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "401 unauthorized: Authorization missing, multiple, malformed, or unknown (feature auth ON only; with auth OFF the anonymous allow_all principal is injected). Includes WWW-Authenticate Bearer.",
+        "headers": {
+          "WWW-Authenticate": {
+            "$ref": "#/components/headers/WWWAuthenticate"
+          },
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "403 forbidden (valid credential without the required permission), 403 origin_forbidden (foreign or multiple Origin), or 403 host_forbidden (Host outside the allowlist). Host and Origin are always validated before authentication; warning: with auth OFF missing credentials never produce 401/403. With network_guard OFF Host accepts loopback, IP literals and single-label names and rejects dotted names; with network_guard ON the explicit api_allowed_hosts allowlist applies.",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "404 not_found: the resource does not exist or belongs to another project; both cases are indistinguishable. 404 feature_disabled: the route belongs to a feature that is not enabled in this instance (for example search, context, active, auth/admin tokens).",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "SnapshotInvalidated": {
+        "description": "409 snapshot_invalidated: retention invalidated the requested snapshot.",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "BodyUnavailable": {
+        "description": "409 body_unavailable: the body is referenced but its durable copy cannot be read. This is distinct from having no body (404).",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "PayloadTooLarge": {
+        "description": "413 payload_too_large: the request exceeds the body limit or the JSON response exceeds the REST maximum. The JSON is neither returned nor truncated.",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "InvalidCursor": {
+        "description": "422 invalid_cursor: corrupted cursor or cursor bound to other filters, project, or snapshot.",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "MethodNotAllowedRead": {
+        "description": "405 method_not_allowed: method not supported by the read route.",
+        "headers": {
+          "Allow": {
+            "$ref": "#/components/headers/AllowRead"
+          },
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "MethodNotAllowedMCP": {
+        "description": "405 method_not_allowed: /mcp only accepts POST.",
+        "headers": {
+          "Allow": {
+            "$ref": "#/components/headers/AllowMCP"
+          },
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "Unavailable": {
+        "description": "503 unavailable: dependency not operational, for example the CA not configured or a canceled context.",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "Internal": {
+        "description": "500 internal: internal failure with no exposed detail.",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      },
+      "BadRequestHead": {
+        "description": "400 invalid_argument: malformed, out-of-range, unknown, or repeated parameter; invalid view; negative budget. HEAD returns no body.",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        }
+      },
+      "UnauthorizedHead": {
+        "description": "401 unauthorized: Authorization missing, multiple, malformed, or unknown (feature auth ON only; with auth OFF the anonymous allow_all principal is injected). Includes WWW-Authenticate Bearer. HEAD returns no body.",
+        "headers": {
+          "WWW-Authenticate": {
+            "$ref": "#/components/headers/WWWAuthenticate"
+          },
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        }
+      },
+      "ForbiddenHead": {
+        "description": "403 forbidden (valid credential without the required permission), 403 origin_forbidden (foreign or multiple Origin), or 403 host_forbidden (Host outside the allowlist). Host and Origin are always validated before authentication; with auth OFF missing credentials never produce 401/403. With network_guard OFF Host accepts loopback, IP literals and single-label names and rejects dotted names; with network_guard ON the explicit api_allowed_hosts allowlist applies. HEAD returns no body.",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        }
+      },
+      "NotFoundHead": {
+        "description": "404 not_found: the resource does not exist or belongs to another project; both cases are indistinguishable. 404 feature_disabled: the route belongs to a disabled feature (search, context, active, auth/admin tokens). HEAD returns no body.",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        }
+      },
+      "SnapshotInvalidatedHead": {
+        "description": "409 snapshot_invalidated: retention invalidated the requested snapshot. HEAD returns no body.",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        }
+      },
+      "BodyUnavailableHead": {
+        "description": "409 body_unavailable: the body is referenced but its durable copy cannot be read. This is distinct from having no body (404). HEAD returns no body.",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        }
+      },
+      "PayloadTooLargeHead": {
+        "description": "413 payload_too_large: the request exceeds the body limit or the JSON response exceeds the REST maximum. The JSON is neither returned nor truncated. HEAD returns no body.",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        }
+      },
+      "InvalidCursorHead": {
+        "description": "422 invalid_cursor: corrupted cursor or cursor bound to other filters, project, or snapshot. HEAD returns no body.",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        }
+      },
+      "MethodNotAllowedReadHead": {
+        "description": "405 method_not_allowed: method not supported by the read route. HEAD returns no body.",
+        "headers": {
+          "Allow": {
+            "$ref": "#/components/headers/AllowRead"
+          },
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        }
+      },
+      "UnavailableHead": {
+        "description": "503 unavailable: dependency not operational, for example the CA not configured or a canceled context. HEAD returns no body.",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        }
+      },
+      "InternalHead": {
+        "description": "500 internal: internal failure with no exposed detail. HEAD returns no body.",
+        "headers": {
+          "X-Request-Id": {
+            "$ref": "#/components/headers/XRequestId"
+          }
+        }
+      }
+    },
+    "schemas": {
+      "HealthResponse": {
+        "type": "object",
+        "description": "Minimal liveness response; contains no versions, paths, DSN, tokens, or dependency state.",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "ok"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Capabilities": {
+        "type": "object",
+        "description": "Effective minimal public feature surface. Omits secrets, project IDs, owners, paths, numeric limits and build metadata.",
+        "required": [
+          "features",
+          "auth",
+          "search",
+          "context",
+          "active",
+          "connect_agent",
+          "tls",
+          "limits",
+          "network_guard",
+          "redaction",
+          "scope"
+        ],
+        "properties": {
+          "features": {
+            "type": "array",
+            "description": "Enabled feature names in canonical order. core is always present; default profile is core, search.",
+            "items": {
+              "type": "string",
+              "enum": [
+                "core",
+                "search",
+                "auth",
+                "tls",
+                "scope",
+                "redaction",
+                "limits",
+                "context",
+                "active",
+                "network_guard",
+                "connect_agent"
+              ]
+            }
+          },
+          "auth": {
+            "type": "boolean",
+            "description": "Feature auth state. false means open access (allow_all): anonymous principal with capture, read, raw (plus active when active is enabled) and never admin; proxy never 407; API/MCP/docs/metrics/panel need no Authorization."
+          },
+          "search": {
+            "type": "boolean",
+            "description": "Feature search state (default true)."
+          },
+          "context": {
+            "type": "boolean",
+            "description": "Feature context state (default false)."
+          },
+          "active": {
+            "type": "boolean",
+            "description": "Feature active state (default false)."
+          },
+          "connect_agent": {
+            "type": "boolean",
+            "description": "Feature connect_agent state (default false; requires auth)."
+          },
+          "tls": {
+            "type": "boolean",
+            "description": "Feature tls state (listener TLS; default false)."
+          },
+          "limits": {
+            "type": "boolean",
+            "description": "Feature limits state (policy limits; default false = unlimited policy with technical guardrails)."
+          },
+          "network_guard": {
+            "type": "boolean",
+            "description": "Feature network_guard state (explicit Host allowlist and client CIDRs; default false, always-on Host/Origin guard remains active)."
+          },
+          "redaction": {
+            "type": "boolean",
+            "description": "Feature redaction state (default false = redaction disabled and raw views)."
+          },
+          "scope": {
+            "type": "boolean",
+            "description": "Feature scope state (default false = allow-all destinations including private)."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReadinessResponse": {
+        "type": "object",
+        "description": "Reports persistence and admission. When ready=true, reasons is omitted; when ready=false, it contains stable reasons.",
+        "required": [
+          "ready"
+        ],
+        "properties": {
+          "ready": {
+            "type": "boolean"
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ErrorCode": {
+        "type": "string",
+        "description": "Stable REST error code (feature_disabled is HTTP 404 for routes/tools of disabled features). Clients must branch on code, never on message.",
+        "enum": [
+          "unauthorized",
+          "forbidden",
+          "not_found",
+          "feature_disabled",
+          "invalid_argument",
+          "invalid_cursor",
+          "body_unavailable",
+          "snapshot_invalidated",
+          "payload_too_large",
+          "quota_exceeded",
+          "conflict",
+          "unavailable",
+          "internal",
+          "origin_forbidden",
+          "host_forbidden",
+          "method_not_allowed",
+          "rate_limited",
+          "operation_expired"
+        ]
+      },
+      "ErrorBody": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/ErrorCode"
+          },
+          "message": {
+            "type": "string",
+            "description": "Fixed message for the code; never includes the original error."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "description": "Single JSON envelope for every REST error.",
+        "required": [
+          "error",
+          "request_id"
+        ],
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorBody"
+          },
+          "request_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Producer": {
+        "type": "object",
+        "description": "Component and version producing derived data.",
+        "required": [
+          "name",
+          "version"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "IdentitySource": {
+        "type": "string",
+        "enum": [
+          "credential",
+          "operator"
+        ]
+      },
+      "Identity": {
+        "type": "object",
+        "description": "Explicit, trusted HTTP identity. Its absence means unknown, never confirmed anonymous.",
+        "required": [
+          "value",
+          "source"
+        ],
+        "properties": {
+          "value": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/IdentitySource"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Header": {
+        "type": "object",
+        "description": "Observed, ordered, multi-valued header; casing is not normalized and values are not deduplicated.",
+        "required": [
+          "name",
+          "value"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "BodySide": {
+        "type": "string",
+        "enum": [
+          "request",
+          "response"
+        ]
+      },
+      "BodyRef": {
+        "type": "object",
+        "description": "Serializable reference to an observed body. stored_sha256 is the digest of the stored bytes, never of the full body.",
+        "required": [
+          "stored_sha256",
+          "stored_bytes",
+          "observed_bytes",
+          "truncated"
+        ],
+        "properties": {
+          "stored_sha256": {
+            "type": "string",
+            "pattern": "^([0-9a-f]{64})?$",
+            "description": "Lowercase hex SHA-256 of the stored prefix; empty only if no evidence was stored."
+          },
+          "stored_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Number of stored bytes."
+          },
+          "observed_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Total bytes observed."
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Truncation reason when truncated=true (max_stored_bytes, ws_message_limit, or another declared by capture)."
+          },
+          "content_type": {
+            "type": "string",
+            "description": "Observed Content-Type."
+          },
+          "content_encoding": {
+            "type": "string",
+            "description": "Observed Content-Encoding."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Request": {
+        "type": "object",
+        "description": "Observed request message, with Message fields flattened.",
+        "required": [
+          "protocol",
+          "headers_complete",
+          "headers",
+          "method",
+          "url"
+        ],
+        "properties": {
+          "protocol": {
+            "type": "string",
+            "description": "Observed HTTP version, for example HTTP/1.1 or HTTP/2."
+          },
+          "headers_complete": {
+            "type": "boolean",
+            "description": "true if a real header block was observed, even if empty."
+          },
+          "headers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Header"
+            }
+          },
+          "body": {
+            "$ref": "#/components/schemas/BodyRef"
+          },
+          "method": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "description": "Observed effective URL, without proxy credentials."
+          }
+        },
+        "additionalProperties": false
+      },
+      "Response": {
+        "type": "object",
+        "description": "Observed response message. An upstream 4xx/5xx status is a legitimate response, not a CaptureError.",
+        "required": [
+          "protocol",
+          "headers_complete",
+          "headers",
+          "status"
+        ],
+        "properties": {
+          "protocol": {
+            "type": "string"
+          },
+          "headers_complete": {
+            "type": "boolean"
+          },
+          "headers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Header"
+            }
+          },
+          "body": {
+            "$ref": "#/components/schemas/BodyRef"
+          },
+          "status": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 100,
+            "maximum": 599
+          }
+        },
+        "additionalProperties": false
+      },
+      "CaptureErrorKind": {
+        "type": "string",
+        "description": "Closed set of structured capture errors.",
+        "enum": [
+          "scope_denied",
+          "upstream_dial",
+          "upstream_tls",
+          "protocol",
+          "persistence",
+          "canceled",
+          "internal"
+        ]
+      },
+      "CaptureError": {
+        "type": "object",
+        "description": "Structured proxy or persistence error; never contains tokens, credentials, or bodies.",
+        "required": [
+          "kind",
+          "message"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/CaptureErrorKind"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CaptureState": {
+        "type": "string",
+        "enum": [
+          "capturing",
+          "complete",
+          "interrupted",
+          "error"
+        ]
+      },
+      "Protocol": {
+        "type": "string",
+        "enum": [
+          "http",
+          "https",
+          "ws",
+          "wss"
+        ]
+      },
+      "Capture": {
+        "type": "object",
+        "description": "Central v1 DTO of the corpus. project_id comes from the credential and appears in the response, but is never a request parameter.",
+        "required": [
+          "id",
+          "sequence",
+          "project_id",
+          "agent_id",
+          "started_at",
+          "state",
+          "protocol",
+          "destination",
+          "request",
+          "source"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Durable, monotonically increasing sequence within the project."
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "agent_id": {
+            "type": "string"
+          },
+          "identity": {
+            "$ref": "#/components/schemas/Identity"
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "completed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "state": {
+            "$ref": "#/components/schemas/CaptureState"
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/Protocol"
+          },
+          "destination": {
+            "type": "string",
+            "description": "Authorized host:port authority used in the dial; for CONNECT, that of the tunnel."
+          },
+          "request": {
+            "$ref": "#/components/schemas/Request"
+          },
+          "response": {
+            "$ref": "#/components/schemas/Response"
+          },
+          "error": {
+            "$ref": "#/components/schemas/CaptureError"
+          },
+          "source": {
+            "$ref": "#/components/schemas/Producer"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PageCompleteness": {
+        "type": "string",
+        "enum": [
+          "complete",
+          "partial"
+        ]
+      },
+      "CapturePage": {
+        "type": "object",
+        "description": "Page of captures ordered by descending sequence. Empty next_cursor means there are no more pages.",
+        "required": [
+          "items",
+          "snapshot_seq",
+          "next_cursor",
+          "completeness"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Capture"
+            }
+          },
+          "snapshot_seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Commit watermark of the page; it is not Capture.sequence."
+          },
+          "next_cursor": {
+            "type": "string",
+            "maxLength": 1024
+          },
+          "completeness": {
+            "$ref": "#/components/schemas/PageCompleteness"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Direction": {
+        "type": "string",
+        "enum": [
+          "client_to_server",
+          "server_to_client"
+        ]
+      },
+      "Opcode": {
+        "type": "string",
+        "enum": [
+          "text",
+          "binary",
+          "close",
+          "ping",
+          "pong"
+        ]
+      },
+      "WebSocketMessageState": {
+        "type": "string",
+        "enum": [
+          "complete",
+          "truncated",
+          "error"
+        ]
+      },
+      "WebSocketMessage": {
+        "type": "object",
+        "description": "Reassembled and persisted WS/WSS message; TCP frames and fragmentation are not persisted.",
+        "required": [
+          "id",
+          "capture_id",
+          "project_id",
+          "sequence",
+          "direction",
+          "opcode",
+          "time",
+          "body",
+          "state"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "capture_id": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "direction": {
+            "$ref": "#/components/schemas/Direction"
+          },
+          "opcode": {
+            "$ref": "#/components/schemas/Opcode"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "body": {
+            "$ref": "#/components/schemas/BodyRef"
+          },
+          "state": {
+            "$ref": "#/components/schemas/WebSocketMessageState"
+          }
+        },
+        "additionalProperties": false
+      },
+      "WebSocketPage": {
+        "type": "object",
+        "description": "Page of WS/WSS messages in ascending sequence order.",
+        "required": [
+          "items",
+          "snapshot_seq",
+          "next_cursor",
+          "completeness"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WebSocketMessage"
+            }
+          },
+          "snapshot_seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "next_cursor": {
+            "type": "string",
+            "maxLength": 1024
+          },
+          "completeness": {
+            "$ref": "#/components/schemas/PageCompleteness"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TimeRange": {
+        "type": "object",
+        "properties": {
+          "since": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "until": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Completeness": {
+        "type": "string",
+        "enum": [
+          "complete",
+          "partial",
+          "unknown"
+        ]
+      },
+      "ContextSnapshot": {
+        "type": "object",
+        "description": "Exact snapshot on which the pack was built. seq is the commit watermark, not a Capture.sequence.",
+        "required": [
+          "id",
+          "seq",
+          "project_id",
+          "captures"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "captures": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "ContextSummary": {
+        "type": "object",
+        "required": [
+          "captures",
+          "operations",
+          "hosts",
+          "methods",
+          "statuses",
+          "websocket_messages",
+          "window"
+        ],
+        "properties": {
+          "captures": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "operations": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "hosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "methods": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "statuses": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "websocket_messages": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "window": {
+            "$ref": "#/components/schemas/TimeRange"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ContextInventoryItem": {
+        "type": "object",
+        "required": [
+          "operation",
+          "host",
+          "method",
+          "count",
+          "refs"
+        ],
+        "properties": {
+          "operation": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "statuses": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          "refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ContextOperation": {
+        "type": "object",
+        "required": [
+          "operation",
+          "host",
+          "method",
+          "count",
+          "refs"
+        ],
+        "properties": {
+          "operation": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "request_fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContextFieldDistribution"
+            }
+          },
+          "response_fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContextFieldDistribution"
+            }
+          },
+          "response_statuses": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ContextFieldValue": {
+        "type": "object",
+        "required": [
+          "value",
+          "count"
+        ],
+        "properties": {
+          "value": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "ContextFieldDistribution": {
+        "type": "object",
+        "description": "Observed values of a field. distinct counts all distinct values even when values is bounded.",
+        "required": [
+          "name",
+          "location",
+          "distinct",
+          "missing",
+          "values_truncated"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "location": {
+            "type": "string"
+          },
+          "distinct": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "missing": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContextFieldValue"
+            }
+          },
+          "values_truncated": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ContextWebSocketChange": {
+        "type": "object",
+        "required": [
+          "sequence",
+          "direction",
+          "opcode",
+          "time",
+          "observed_bytes"
+        ],
+        "properties": {
+          "sequence": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "direction": {
+            "$ref": "#/components/schemas/Direction"
+          },
+          "opcode": {
+            "$ref": "#/components/schemas/Opcode"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "observed_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "ContextWebSocketTransition": {
+        "type": "object",
+        "required": [
+          "capture_id",
+          "messages",
+          "longest_run",
+          "changes"
+        ],
+        "properties": {
+          "capture_id": {
+            "type": "string"
+          },
+          "messages": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "longest_run": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "changes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContextWebSocketChange"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ContextOmission": {
+        "type": "object",
+        "description": "Data outside the pack and its reason. Never omitted silently.",
+        "required": [
+          "kind",
+          "reason",
+          "count"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "captures, operations, fields, values, or another declared set."
+          },
+          "reason": {
+            "type": "string",
+            "description": "budget, retention, truncated, redacted, unknown, unsupported, missing, or another declared reason."
+          },
+          "count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0,
+            "description": "Omitted magnitude. 0 declares unknown magnitude (for example, a cut by max_captures), not zero omissions."
+          },
+          "refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ContextBudget": {
+        "type": "object",
+        "description": "Effective budget and pack consumption. exhausted=true if at least one omission has reason=budget; does not imply bytes==max_bytes.",
+        "required": [
+          "max_bytes",
+          "bytes",
+          "estimated_tokens",
+          "token_estimator",
+          "exhausted"
+        ],
+        "properties": {
+          "max_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1,
+            "description": "Effective budget: budget_bytes clamped to MaxContextBytes; 0 uses the default. Not a measurement."
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Stabilized serialized size of the pack."
+          },
+          "estimated_tokens": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "token_estimator": {
+            "type": "string",
+            "const": "bytes_div_4_v1",
+            "description": "Estimation heuristic; not an exact token count."
+          },
+          "exhausted": {
+            "type": "boolean",
+            "description": "true if at least one omission has reason=budget (bytes, max_captures, view caps, or body scanning); does not imply that bytes reached max_bytes."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ContextPack": {
+        "type": "object",
+        "description": "Deterministic and budgeted Context Pack. Redacted when feature redaction is ON; raw when redaction feature is OFF (default). Only raw evidence requires raw permission and the bodies endpoint; requires feature context.",
+        "required": [
+          "schema_version",
+          "source",
+          "snapshot",
+          "refs",
+          "summary",
+          "inventory",
+          "operations",
+          "fields",
+          "websocket_transitions",
+          "omissions",
+          "completeness",
+          "redaction",
+          "budget"
+        ],
+        "properties": {
+          "schema_version": {
+            "type": "integer",
+            "const": 2
+          },
+          "source": {
+            "$ref": "#/components/schemas/Producer"
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/ContextSnapshot"
+          },
+          "refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "summary": {
+            "$ref": "#/components/schemas/ContextSummary"
+          },
+          "inventory": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContextInventoryItem"
+            }
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContextOperation"
+            }
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContextFieldDistribution"
+            }
+          },
+          "websocket_transitions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContextWebSocketTransition"
+            }
+          },
+          "correlations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContextCorrelationSummary"
+            }
+          },
+          "omissions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContextOmission"
+            }
+          },
+          "completeness": {
+            "$ref": "#/components/schemas/Completeness"
+          },
+          "redaction": {
+            "type": "string",
+            "enum": [
+              "default-v1",
+              "none"
+            ]
+          },
+          "budget": {
+            "$ref": "#/components/schemas/ContextBudget"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ContextSelector": {
+        "type": "object",
+        "required": [
+          "source",
+          "location"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "request",
+              "response"
+            ]
+          },
+          "location": {
+            "type": "string",
+            "enum": [
+              "query",
+              "header",
+              "json"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "path": {
+            "type": "string",
+            "maxLength": 512
+          }
+        },
+        "additionalProperties": false
+      },
+      "ContextCorrelationPolicy": {
+        "type": "object",
+        "required": [
+          "name",
+          "selectors"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9._-]{1,64}$"
+          },
+          "selectors": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": {
+              "$ref": "#/components/schemas/ContextSelector"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ContextCorrelationGroup": {
+        "type": "object",
+        "required": [
+          "scope",
+          "captures",
+          "refs"
+        ],
+        "properties": {
+          "scope": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "captures": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "operations": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ContextCorrelationSummary": {
+        "type": "object",
+        "required": [
+          "name",
+          "total_groups",
+          "truncated",
+          "groups"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "total_groups": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ContextCorrelationGroup"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ContextRequest": {
+        "type": "object",
+        "properties": {
+          "capture_id": {
+            "type": "string"
+          },
+          "filter": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "max_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "max_captures": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "snapshot_seq": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "correlations": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "$ref": "#/components/schemas/ContextCorrelationPolicy"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "McpJSONRPCID": {
+        "description": "JSON-RPC request identifier.",
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "integer"
+          }
+        ]
+      },
+      "McpJSONRPCResponseID": {
+        "description": "JSON-RPC response identifier; null when the request had no parseable id.",
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "McpJSONRPCError": {
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "message": {
+            "type": "string"
+          },
+          "data": {
+            "description": "Additional error data, open shape."
+          }
+        },
+        "additionalProperties": false
+      },
+      "McpJSONRPCRequest": {
+        "type": "object",
+        "description": "JSON-RPC 2.0 request or notification message. A batch is not supported. Tool params schemas are defined by the MCP SDK.",
+        "required": [
+          "jsonrpc",
+          "method"
+        ],
+        "properties": {
+          "jsonrpc": {
+            "type": "string",
+            "const": "2.0"
+          },
+          "id": {
+            "$ref": "#/components/schemas/McpJSONRPCID"
+          },
+          "method": {
+            "type": "string"
+          },
+          "params": {
+            "description": "Method parameters, open shape; tool schemas are authoritative from the MCP SDK."
+          }
+        },
+        "additionalProperties": false
+      },
+      "McpJSONRPCResponse": {
+        "type": "object",
+        "description": "JSON-RPC 2.0 response: exactly result or error.",
+        "required": [
+          "jsonrpc",
+          "id"
+        ],
+        "properties": {
+          "jsonrpc": {
+            "type": "string",
+            "const": "2.0"
+          },
+          "id": {
+            "$ref": "#/components/schemas/McpJSONRPCResponseID"
+          },
+          "result": {
+            "description": "Method result, open shape; the MCP SDK defines each tool's result."
+          },
+          "error": {
+            "$ref": "#/components/schemas/McpJSONRPCError"
+          }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "result"
+            ]
+          },
+          {
+            "required": [
+              "error"
+            ]
+          }
+        ],
+        "additionalProperties": false
+      },
+      "McpJSONRPCNotification": {
+        "type": "object",
+        "description": "JSON-RPC 2.0 server notification, for example within the SSE stream.",
+        "required": [
+          "jsonrpc",
+          "method"
+        ],
+        "properties": {
+          "jsonrpc": {
+            "type": "string",
+            "const": "2.0"
+          },
+          "method": {
+            "type": "string"
+          },
+          "params": {
+            "description": "Notification parameters, open shape."
+          }
+        },
+        "additionalProperties": false
+      },
+      "McpJSONRPCMessage": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/McpJSONRPCResponse"
+          },
+          {
+            "$ref": "#/components/schemas/McpJSONRPCNotification"
+          }
+        ]
+      },
+      "OpenAPIDocument": {
+        "type": "object",
+        "description": "OpenAPI 3.1.0 document served by /openapi.json. Its content is the specification itself; modeled as open to avoid duplicating it.",
+        "additionalProperties": true
+      }
+    }
+  }
+}

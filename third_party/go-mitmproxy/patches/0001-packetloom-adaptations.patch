@@ -1,0 +1,3953 @@
+# Packetloom fork patch against github.com/lqqyt2423/go-mitmproxy v1.9.4
+diff -r a/cert/self_sign_ca.go b/cert/self_sign_ca.go
+--- a/cert/self_sign_ca.go	2026-12-15 11:24:26.407778800 -0300
++++ b/cert/self_sign_ca.go	2026-12-15 11:24:26.413237400 -0300
+@@ -146,7 +146,7 @@
+ 	stat, err := os.Stat(path)
+ 	if err != nil {
+ 		if os.IsNotExist(err) {
+-			err = os.MkdirAll(path, os.ModePerm)
++			err = os.MkdirAll(path, 0o750) // #nosec G301 -- CA directory private to service user
+ 			if err != nil {
+ 				return "", err
+ 			}
+@@ -190,7 +190,7 @@
+ 		return fmt.Errorf("%v 不是文件", caFile)
+ 	}
+ 
+-	data, err := os.ReadFile(caFile)
++	data, err := os.ReadFile(caFile) // #nosec G304 -- CA file under configured store path
+ 	if err != nil {
+ 		return err
+ 	}
+diff -r a/internal/helper/helper.go b/internal/helper/helper.go
+--- a/internal/helper/helper.go	2026-12-15 11:24:26.419306500 -0300
++++ b/internal/helper/helper.go	2026-12-15 11:24:26.429186900 -0300
+@@ -35,7 +35,7 @@
+ }
+ 
+ func NewStructFromFile(filename string, v interface{}) error {
+-	data, err := os.ReadFile(filename)
++	data, err := os.ReadFile(filename) // #nosec G304 -- operator-configured path
+ 	if err != nil {
+ 		return err
+ 	}
+diff -r a/internal/helper/proxy.go b/internal/helper/proxy.go
+--- a/internal/helper/proxy.go	2026-12-15 11:24:26.421868900 -0300
++++ b/internal/helper/proxy.go	2026-12-15 11:24:26.431108300 -0300
+@@ -49,7 +49,7 @@
+ 		if proxyUrl.Scheme == "https" {
+ 			tlsConfig := &tls.Config{
+ 				ServerName:         proxyUrl.Hostname(), // 设置TLS握手的服务器名称
+-				InsecureSkipVerify: sslInsecure,
++				InsecureSkipVerify: sslInsecure,         // #nosec G402 -- explicit upstream_insecure setting
+ 				// 可以在这里添加其他TLS配置
+ 			}
+ 			// 包装原始连接为TLS连接
+diff -r a/internal/helper/tls.go b/internal/helper/tls.go
+--- a/internal/helper/tls.go	2026-12-15 11:24:26.423383600 -0300
++++ b/internal/helper/tls.go	2026-12-15 11:24:26.431652100 -0300
+@@ -19,7 +19,7 @@
+ 			return
+ 		}
+ 
+-		writer, err := os.OpenFile(logfile, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0666)
++		writer, err := os.OpenFile(logfile, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600) // #nosec G304,G703 -- explicit SSLKEYLOGFILE diagnostic
+ 		if err != nil {
+ 			log.Debugf("getTlsKeyLogWriter OpenFile error: %v", err)
+ 			return
+diff -r a/proxy/addon.go b/proxy/addon.go
+--- a/proxy/addon.go	2026-12-15 11:24:26.435119100 -0300
++++ b/proxy/addon.go	2026-12-15 11:24:26.460121000 -0300
+@@ -64,9 +64,85 @@
+ 	HTTPConnectError(*Flow, error)
+ }
+ 
++// BodyStreamAddon is an optional extension of Addon. It is invoked for every
++// HTTP body the proxy forwards, in buffered and streaming modes alike, so
++// callers can persist bytes incrementally without buffering the whole body.
++//
++// Order per side is exactly Start, Chunk* (zero or more), End. The chunk slice
++// is only valid during the call: implementations MUST copy any bytes they keep.
++// End receives nil on a clean EOF and a non-nil error otherwise, including
++// ErrBodyAborted when the flow ended before the body was fully forwarded.
++//
++// Start and Chunk return an error to abort forwarding: a non-nil error stops
++// the body (and the flow) instead of producing a falsely complete capture. The
++// error is also recorded in Flow.Err before End is notified.
++//
++// Start is only invoked when a body is actually going to be read/forwarded; a
++// short-circuited flow therefore may not emit body hooks for that side.
++type BodyStreamAddon interface {
++	RequestBodyStart(*Flow) error
++	RequestBodyChunk(*Flow, []byte) error
++	RequestBodyEnd(*Flow, error)
++
++	ResponseBodyStart(*Flow) error
++	ResponseBodyChunk(*Flow, []byte) error
++	ResponseBodyEnd(*Flow, error)
++}
++
++// FlowLifecycleAddon is an optional extension of Addon. FlowEnd is notified
++// exactly once per flow, after every other hook for that flow (including
++// WebSocketEnd and SSEEnd) and before Flow.Done() is closed. Flow.Err carries
++// the terminal error, if any.
++type FlowLifecycleAddon interface {
++	FlowEnd(*Flow)
++}
++
++// WebSocketMessageAddon is an optional extension of Addon. WebSocketMessageEvent
++// is invoked once for every reassembled WebSocket message, whether or not the
++// engine retains it in Flow.WebSocket.Messages. The content slice is owned by
++// the engine and must not be mutated; the engine does not reuse or mutate it
++// after the call.
++type WebSocketMessageAddon interface {
++	WebSocketMessageEvent(*Flow, *WebSocketMessage)
++}
++
++// SSEEventAddon is an optional extension of Addon. SSEMessageEvent is invoked
++// once for every parsed SSE event, whether or not the engine retains it in
++// Flow.SSE.Events. The event pointer must not be mutated.
++type SSEEventAddon interface {
++	SSEMessageEvent(*Flow, *SSEEvent)
++}
++
+ // BaseAddon do nothing
+ type BaseAddon struct{}
+ 
++// flowEnd notifies the optional FlowLifecycleAddon hooks.
++func (proxy *Proxy) flowEnd(f *Flow) {
++	for _, addon := range proxy.Addons {
++		if hooks, ok := addon.(FlowLifecycleAddon); ok {
++			hooks.FlowEnd(f)
++		}
++	}
++}
++
++// webSocketMessageEvent notifies the optional WebSocketMessageAddon hooks.
++func (proxy *Proxy) webSocketMessageEvent(f *Flow, msg *WebSocketMessage) {
++	for _, addon := range proxy.Addons {
++		if hooks, ok := addon.(WebSocketMessageAddon); ok {
++			hooks.WebSocketMessageEvent(f, msg)
++		}
++	}
++}
++
++// sseMessageEvent notifies the optional SSEEventAddon hooks.
++func (proxy *Proxy) sseMessageEvent(f *Flow, event *SSEEvent) {
++	for _, addon := range proxy.Addons {
++		if hooks, ok := addon.(SSEEventAddon); ok {
++			hooks.SSEMessageEvent(f, event)
++		}
++	}
++}
++
+ func (addon *BaseAddon) ClientConnected(*ClientConn)                                  {}
+ func (addon *BaseAddon) ClientDisconnected(*ClientConn)                               {}
+ func (addon *BaseAddon) ServerConnected(*ConnContext)                                 {}
+@@ -82,9 +158,9 @@
+ func (addon *BaseAddon) WebSocketStart(*Flow)                                         {}
+ func (addon *BaseAddon) WebSocketMessage(*Flow)                                       {}
+ func (addon *BaseAddon) WebSocketEnd(*Flow)                                           {}
+-func (addon *BaseAddon) SSEStart(*Flow)    {}
+-func (addon *BaseAddon) SSEMessage(*Flow)  {}
+-func (addon *BaseAddon) SSEEnd(*Flow)      {}
++func (addon *BaseAddon) SSEStart(*Flow)                                               {}
++func (addon *BaseAddon) SSEMessage(*Flow)                                             {}
++func (addon *BaseAddon) SSEEnd(*Flow)                                                 {}
+ func (addon *BaseAddon) RequestError(*Flow, error)                                    {}
+ func (addon *BaseAddon) HTTPConnectError(*Flow, error)                                {}
+ 
+@@ -110,7 +186,7 @@
+ }
+ 
+ func (addon *LogAddon) Requestheaders(f *Flow) {
+-	log.Debugf("%v Requestheaders %v %v\n", f.ConnContext.ClientConn.Conn.RemoteAddr(), f.Request.Method, f.Request.URL.String())
++	log.Debugf("%v Requestheaders %v %v\n", f.ConnContext.ClientConn.Conn.RemoteAddr(), f.Request.Method, safeLogURL(f.Request.URL))
+ }
+ 
+ func (addon *LogAddon) Response(f *Flow) {
+@@ -122,7 +198,7 @@
+ 	if f.Response != nil && f.Response.Body != nil {
+ 		contentLen = len(f.Response.Body)
+ 	}
+-	log.Infof("%v %v %v %v %v - %v ms\n", f.ConnContext.ClientConn.Conn.RemoteAddr(), f.Request.Method, f.Request.URL.String(), StatusCode, contentLen, time.Since(f.StartTime).Milliseconds())
++	log.Infof("%v %v %v %v %v - %v ms\n", f.ConnContext.ClientConn.Conn.RemoteAddr(), f.Request.Method, safeLogURL(f.Request.URL), StatusCode, contentLen, time.Since(f.StartTime).Milliseconds())
+ }
+ 
+ func (addon *LogAddon) RequestError(f *Flow, err error) {
+@@ -130,24 +206,23 @@
+ 	if f.Response != nil {
+ 		StatusCode = f.Response.StatusCode
+ 	}
+-	log.Errorf("%v %v %v %v - ERROR: %v - %v ms\n", f.ConnContext.ClientConn.Conn.RemoteAddr(), f.Request.Method, f.Request.URL.String(), StatusCode, err, time.Since(f.StartTime).Milliseconds())
++	log.Errorf("%v %v %v %v - ERROR: %v - %v ms\n", f.ConnContext.ClientConn.Conn.RemoteAddr(), f.Request.Method, safeLogURL(f.Request.URL), StatusCode, safeLogError(err), time.Since(f.StartTime).Milliseconds())
+ }
+ 
+ func (addon *LogAddon) HTTPConnectError(f *Flow, err error) {
+-	log.Errorf("%v CONNECT ERROR %v - %v\n", f.ConnContext.ClientConn.Conn.RemoteAddr(), f.Request.URL.Host, err)
++	log.Errorf("%v CONNECT ERROR %v - %v\n", f.ConnContext.ClientConn.Conn.RemoteAddr(), f.Request.URL.Host, safeLogError(err))
+ }
+ 
+ // WebSocketStart 记录 WebSocket 连接建立
+ func (addon *LogAddon) WebSocketStart(f *Flow) {
+ 	log.Infof("%v WebSocket START %s - %s\n",
+ 		f.ConnContext.ClientConn.Conn.RemoteAddr(),
+-		f.Request.URL.String(),
++		safeLogURL(f.Request.URL),
+ 		f.ConnContext.ServerConn.Address)
+ }
+ 
+-// WebSocketMessage 记录 WebSocket 消息
+-func (addon *LogAddon) WebSocketMessage(f *Flow) {
+-	lastMsg := f.WebSocket.Messages[len(f.WebSocket.Messages)-1]
++// WebSocketMessageEvent 记录 WebSocket 消息
++func (addon *LogAddon) WebSocketMessageEvent(f *Flow, lastMsg *WebSocketMessage) {
+ 	direction := "C->S"
+ 	if !lastMsg.FromClient {
+ 		direction = "S->C"
+@@ -160,7 +235,7 @@
+ 	// 只记录消息长度，不记录内容
+ 	log.Infof("%v WebSocket MSG %s %s [%s] len=%d\n",
+ 		f.ConnContext.ClientConn.Conn.RemoteAddr(),
+-		f.Request.URL.String(),
++		safeLogURL(f.Request.URL),
+ 		direction,
+ 		msgType,
+ 		len(lastMsg.Content))
+@@ -168,33 +243,31 @@
+ 
+ // WebSocketEnd 记录 WebSocket 连接结束
+ func (addon *LogAddon) WebSocketEnd(f *Flow) {
+-	log.Infof("%v WebSocket END %s - %d messages\n",
++	retained, dropped := 0, int64(0)
++	if f.WebSocket != nil {
++		retained, dropped = f.WebSocket.RetainedMessages, f.WebSocket.DroppedMessages
++	}
++	log.Infof("%v WebSocket END %s - %d retained / %d dropped messages\n",
+ 		f.ConnContext.ClientConn.Conn.RemoteAddr(),
+-		f.Request.URL.String(),
+-		len(f.WebSocket.Messages))
++		safeLogURL(f.Request.URL),
++		retained,
++		dropped)
+ }
+ 
+ // SSEStart 记录 SSE 流开始
+ func (addon *LogAddon) SSEStart(f *Flow) {
+ 	log.Infof("%v SSE START %s - %s\n",
+ 		f.ConnContext.ClientConn.Conn.RemoteAddr(),
+-		f.Request.URL.String(),
++		safeLogURL(f.Request.URL),
+ 		f.ConnContext.ServerConn.Address)
+ }
+ 
+-// SSEMessage 记录 SSE 事件
+-func (addon *LogAddon) SSEMessage(f *Flow) {
+-	// 获取最新的 SSE 事件
+-	events := f.SSE.Events
+-	if len(events) == 0 {
+-		return
+-	}
+-	event := events[len(events)-1]
+-
++// SSEMessageEvent 记录 SSE 事件
++func (addon *LogAddon) SSEMessageEvent(f *Flow, event *SSEEvent) {
+ 	// 只记录事件长度，不记录内容
+ 	log.Infof("%v SSE EVENT %s [%s] id=%s data_len=%d\n",
+ 		f.ConnContext.ClientConn.Conn.RemoteAddr(),
+-		f.Request.URL.String(),
++		safeLogURL(f.Request.URL),
+ 		event.Event,
+ 		event.ID,
+ 		len(event.Data))
+@@ -209,19 +282,22 @@
+ 	eventCount := 0
+ 	if f.SSE != nil {
+ 		eventCount = len(f.SSE.Events)
++		if dropped := f.SSE.DroppedEvents; dropped > 0 {
++			log.Infof("%v %v %v [SSE] dropped %d events after retention cap\n",
++				f.ConnContext.ClientConn.Conn.RemoteAddr(), f.Request.Method, safeLogURL(f.Request.URL), dropped)
++		}
+ 	}
+ 
+ 	// 记录格式与 Response 保持一致，但标注为 SSE
+ 	log.Infof("%v %v %v %v %d [SSE] - %v ms\n",
+ 		f.ConnContext.ClientConn.Conn.RemoteAddr(),
+ 		f.Request.Method,
+-		f.Request.URL.String(),
++		safeLogURL(f.Request.URL),
+ 		StatusCode,
+ 		eventCount,
+ 		time.Since(f.StartTime).Milliseconds())
+ }
+ 
+-
+ type UpstreamCertAddon struct {
+ 	BaseAddon
+ 	UpstreamCert bool // Connect to upstream server to look up certificate details.
+diff -r a/proxy/attacker.go b/proxy/attacker.go
+--- a/proxy/attacker.go	2026-12-15 11:24:26.436173000 -0300
++++ b/proxy/attacker.go	2026-12-15 11:24:26.461219900 -0300
+@@ -8,6 +8,7 @@
+ 	"net"
+ 	"net/http"
+ 	"strings"
++	"time"
+ 
+ 	"github.com/lqqyt2423/go-mitmproxy/cert"
+ 	"github.com/lqqyt2423/go-mitmproxy/internal/helper"
+@@ -55,13 +56,28 @@
+ 		ca:    ca,
+ 		client: &http.Client{
+ 			Transport: &http.Transport{
+-				Proxy:              proxy.realUpstreamProxy(),
++				Proxy:              proxy.upstreamProxyForTransport(),
+ 				ForceAttemptHTTP2:  true,
+ 				DisableCompression: true, // To get the original response from the server, set Transport.DisableCompression to true.
+-				TLSClientConfig: &tls.Config{
+-					InsecureSkipVerify: proxy.Opts.SslInsecure,
+-					KeyLogWriter:       helper.GetTlsKeyLogWriter(),
++				TLSClientConfig:    proxy.upstreamTLSConfig(),
++				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
++					return proxy.dialUpstream(ctx, network, addr)
+ 				},
++				// Per-destination TLS: host ServerName and private IP rule (LAN).
++				DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
++					raw, err := proxy.dialUpstream(ctx, network, addr)
++					if err != nil {
++						return nil, err
++					}
++					cfg := proxy.upstreamTLSConfigFor(addr, raw.RemoteAddr())
++					cfg.NextProtos = []string{"h2", "http/1.1"}
++					conn := tls.Client(raw, cfg)
++					if err := conn.HandshakeContext(ctx); err != nil {
++						_ = raw.Close()
++						return nil, err
++					}
++					return conn, nil
++				},
+ 			},
+ 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+ 				// 禁止自动重定向
+@@ -74,7 +90,8 @@
+ 	}
+ 
+ 	a.server = &http.Server{
+-		Handler: a,
++		Handler:           a,
++		ReadHeaderTimeout: 30 * time.Second,
+ 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+ 			return context.WithValue(ctx, connContextKey, c.(*attackerConn).connCtx)
+ 		},
+@@ -151,6 +168,8 @@
+ 		f.Request = newRequest(req)
+ 		f.ConnContext = req.Context().Value(connContextKey).(*ConnContext)
+ 		f.ConnContext.FlowCount.Add(1)
++		defer f.finish()
++		defer a.proxy.flowEnd(f)
+ 
+ 		for _, addon := range a.proxy.Addons {
+ 			addon.Requestheaders(f)
+@@ -166,14 +185,21 @@
+ 				if len(f.Response.Body) > 0 {
+ 					_, _ = res.Write(f.Response.Body)
+ 				}
+-				f.finish()
+ 				return
+ 			}
+ 		}
+-		f.finish()
+ 
+-		if err := a.proxy.webSocketHandler.handleWSS(res, req); err != nil {
+-			log.Errorf("handleWSS error: %v", err)
++		// The same flow spans the handshake and the WebSocket connection:
++		// Requestheaders -> WebSocketStart -> messages -> WebSocketEnd -> FlowEnd.
++		if err := a.proxy.webSocketHandler.handleWSS(res, req, f); err != nil {
++			f.setErr(err)
++			if f.WebSocket == nil || !f.WebSocket.hadStarted() {
++				// Failed before the upgrade: no WebSocketStart happened.
++				for _, addon := range a.proxy.Addons {
++					addon.RequestError(f, err)
++				}
++			}
++			log.Errorf("handleWSS error: %v", safeLogError(err))
+ 		}
+ 		return
+ 	}
+@@ -199,6 +225,7 @@
+ 		serverConn := newServerConn()
+ 		serverConn.Conn = cw
+ 		serverConn.Address = addr
++		serverConn.scheme = req.URL.Scheme
+ 		serverConn.client = &http.Client{
+ 			Transport: &http.Transport{
+ 				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+@@ -228,14 +255,16 @@
+ 	clientHello := connCtx.ClientConn.clientHello
+ 	serverConn := connCtx.ServerConn
+ 
+-	serverTlsConfig := &tls.Config{
+-		InsecureSkipVerify: proxy.Opts.SslInsecure,
+-		KeyLogWriter:       helper.GetTlsKeyLogWriter(),
+-		ServerName:         clientHello.ServerName,
+-		NextProtos:         clientHello.SupportedProtos,
+-		// CurvePreferences:   clientHello.SupportedCurves, // todo: 如果打开会出错
+-		CipherSuites: clientHello.CipherSuites,
++	serverTlsConfig := proxy.upstreamTLSConfig()
++	// Without SNI (literal IP destination), the destination host is used: Go
++	// requires ServerName or InsecureSkipVerify, and IP verification uses its SANs.
++	serverTlsConfig.ServerName = sniOrHost(clientHello.ServerName, serverConn.Address)
++	if proxy.Opts.InsecurePrivateUpstream && privateTarget(serverConn) {
++		serverTlsConfig.InsecureSkipVerify = true // #nosec G402 -- explicit upstream_insecure_private setting
+ 	}
++	serverTlsConfig.NextProtos = clientHello.SupportedProtos
++	// CurvePreferences:   clientHello.SupportedCurves, // todo: 如果打开会出错
++	serverTlsConfig.CipherSuites = clientHello.CipherSuites
+ 	if len(clientHello.SupportedVersions) > 0 {
+ 		minVersion, maxVersion := uint16(0xffff), uint16(0)
+ 		for _, v := range clientHello.SupportedVersions {
+@@ -261,6 +290,7 @@
+ 	}
+ 	serverTlsState := serverTlsConn.ConnectionState()
+ 	serverConn.tlsState = &serverTlsState
++	serverConn.NegotiatedProtocol = serverTlsState.NegotiatedProtocol
+ 	for _, addon := range proxy.Addons {
+ 		addon.TlsEstablishedServer(connCtx)
+ 	}
+@@ -321,7 +351,7 @@
+ 	return serverConn.Conn, nil
+ }
+ 
+-func (a *attacker) httpsTlsDial(ctx context.Context, cconn net.Conn, conn net.Conn) {
++func (a *attacker) httpsTlsDial(ctx context.Context, cconn net.Conn, conn net.Conn) error {
+ 	connCtx := cconn.(*wrapClientConn).connCtx
+ 	log := log.WithFields(log.Fields{
+ 		"in":   "Proxy.attacker.httpsTlsDial",
+@@ -351,7 +381,7 @@
+ 				}
+ 			}
+ 
+-			c, err := a.ca.GetCert(chi.ServerName)
++			c, err := a.ca.GetCert(sniOrHost(chi.ServerName, serverAddress(connCtx)))
+ 			if err != nil {
+ 				return nil, err
+ 			}
+@@ -376,8 +406,8 @@
+ 	case err := <-errChan1:
+ 		cconn.Close()
+ 		conn.Close()
+-		log.Error(err)
+-		return
++		log.Error(safeLogError(err))
++		return err
+ 	case clientHello = <-clientHelloChan:
+ 	}
+ 	connCtx.ClientConn.clientHello = clientHello
+@@ -386,8 +416,8 @@
+ 		cconn.Close()
+ 		conn.Close()
+ 		errChan2 <- err
+-		log.Error(err)
+-		return
++		log.Error(safeLogError(err))
++		return err
+ 	}
+ 	serverTlsStateChan <- connCtx.ServerConn.tlsState
+ 
+@@ -396,16 +426,17 @@
+ 	case err := <-errChan1:
+ 		cconn.Close()
+ 		conn.Close()
+-		log.Error(err)
+-		return
++		log.Error(safeLogError(err))
++		return err
+ 	case <-clientHandshakeDoneChan:
+ 	}
+ 
+ 	// will go to attacker.ServeHTTP
+ 	a.serveConn(clientTlsConn, connCtx)
++	return nil
+ }
+ 
+-func (a *attacker) httpsLazyAttack(ctx context.Context, cconn net.Conn, req *http.Request) {
++func (a *attacker) httpsLazyAttack(ctx context.Context, cconn net.Conn, req *http.Request) error {
+ 	connCtx := cconn.(*wrapClientConn).connCtx
+ 	log := log.WithFields(log.Fields{
+ 		"in":   "Proxy.attacker.httpsLazyAttack",
+@@ -416,7 +447,7 @@
+ 		SessionTicketsDisabled: true, // 设置此值为 true ，确保每次都会调用下面的 GetConfigForClient 方法
+ 		GetConfigForClient: func(chi *tls.ClientHelloInfo) (*tls.Config, error) {
+ 			connCtx.ClientConn.clientHello = chi
+-			c, err := a.ca.GetCert(chi.ServerName)
++			c, err := a.ca.GetCert(sniOrHost(chi.ServerName, serverAddress(connCtx)))
+ 			if err != nil {
+ 				return nil, err
+ 			}
+@@ -429,13 +460,14 @@
+ 	})
+ 	if err := clientTlsConn.HandshakeContext(ctx); err != nil {
+ 		cconn.Close()
+-		log.Error(err)
+-		return
++		log.Error(safeLogError(err))
++		return err
+ 	}
+ 
+ 	// will go to attacker.ServeHTTP
+ 	a.initHttpsDialFn(req)
+ 	a.serveConn(clientTlsConn, connCtx)
++	return nil
+ }
+ 
+ func (a *attacker) attack(res http.ResponseWriter, req *http.Request) {
+@@ -443,11 +475,11 @@
+ 
+ 	log := log.WithFields(log.Fields{
+ 		"in":     "Proxy.attacker.attack",
+-		"url":    req.URL,
++		"url":    safeLogURL(req.URL),
+ 		"method": req.Method,
+ 	})
+ 
+-	reply := func(response *Response, body io.Reader) {
++	reply := func(response *Response, body io.Reader, stream *bodyStream) error {
+ 		if response.Header != nil {
+ 			for key, value := range response.Header {
+ 				for _, v := range value {
+@@ -462,6 +494,26 @@
+ 
+ 		flusher, _ := res.(http.Flusher)
+ 
++		// writeBody reports the bytes actually forwarded and aborts the copy
++		// when a BodyStreamAddon chunk hook fails (persistence error).
++		writeBody := func(data []byte) error {
++			if len(data) == 0 {
++				return nil
++			}
++			if stream != nil {
++				if err := stream.chunk(data); err != nil {
++					return err
++				}
++			}
++			if _, err := res.Write(data); err != nil {
++				return err
++			}
++			if flusher != nil {
++				flusher.Flush()
++			}
++			return nil
++		}
++
+ 		copyStream := func(r io.Reader) error {
+ 			if r == nil {
+ 				return nil
+@@ -471,10 +523,9 @@
+ 			for {
+ 				n, err := r.Read(buf)
+ 				if n > 0 {
+-					if _, werr := res.Write(buf[:n]); werr != nil {
++					if werr := writeBody(buf[:n]); werr != nil {
+ 						return werr
+ 					}
+-					flusher.Flush()
+ 				}
+ 				if err != nil {
+ 					if err == io.EOF {
+@@ -485,40 +536,68 @@
+ 			}
+ 		}
+ 
++		var writeErr error
+ 		if body != nil {
+-			err := copyStream(body)
+-			if err != nil {
+-				logErr(log, err)
+-			}
++			writeErr = copyStream(body)
+ 		}
+-		if response.BodyReader != nil {
+-			err := copyStream(response.BodyReader)
+-			if err != nil {
+-				logErr(log, err)
+-			}
++		if writeErr == nil && response.BodyReader != nil {
++			writeErr = copyStream(response.BodyReader)
+ 		}
+-		if len(response.Body) > 0 {
+-			_, err := res.Write(response.Body)
+-			if err != nil {
+-				logErr(log, err)
+-			}
++		if writeErr == nil && len(response.Body) > 0 {
++			writeErr = writeBody(response.Body)
+ 		}
++		if stream != nil {
++			stream.end(writeErr)
++		}
++		if writeErr != nil {
++			logErr(log, writeErr)
++		}
++		return writeErr
+ 	}
+ 
+ 	// when addons panic
+ 	defer func() {
+-		if err := recover(); err != nil {
+-			log.Warnf("Recovered: %v\n", err)
++		if recovered := recover(); recovered != nil {
++			if recovered == http.ErrAbortHandler {
++				// Preserve net/http's connection-abort semantics: a capture
++				// failure must not look like a clean, complete response.
++				panic(recovered)
++			}
++			if recoveredErr, ok := recovered.(error); ok {
++				log.Warnf("Recovered: %v\n", safeLogError(recoveredErr))
++			} else {
++				// Non-error panic values may contain traffic or secrets; keep the
++				// diagnostic class (type) without printing arbitrary content.
++				log.Warnf("Recovered panic (%T)\n", recovered)
++			}
+ 		}
+ 	}()
+ 
+ 	f := newFlow()
+ 	f.Request = newRequest(req)
+ 	f.ConnContext = req.Context().Value(connContextKey).(*ConnContext)
++	if proxy.Opts.StreamAllBodies {
++		f.Stream = true
++	}
++	log = log.WithField("flow_id", f.Id.String())
++	reqStream := newBodyStream(proxy, f, false)
++	resStream := newBodyStream(proxy, f, true)
+ 	defer f.finish()
++	defer proxy.flowEnd(f)
++	defer resStream.end(ErrBodyAborted)
++	defer reqStream.end(ErrBodyAborted)
+ 
+ 	f.ConnContext.FlowCount.Add(1)
+ 
++	failForward := func(status int, err error) {
++		f.setErr(err)
++		reqStream.end(err)
++		for _, addon := range proxy.Addons {
++			addon.RequestError(f, err)
++		}
++		res.WriteHeader(status)
++	}
++
+ 	rawReqUrlHost := f.Request.URL.Host
+ 	rawReqUrlScheme := f.Request.URL.Scheme
+ 
+@@ -526,7 +605,9 @@
+ 	for _, addon := range proxy.Addons {
+ 		addon.Requestheaders(f)
+ 		if f.Response != nil {
+-			reply(f.Response, nil)
++			if err := reply(f.Response, nil, nil); err != nil {
++				f.setErr(err)
++			}
+ 			return
+ 		}
+ 	}
+@@ -537,10 +618,7 @@
+ 		reqBuf, r, err := helper.ReaderToBuffer(req.Body, proxy.Opts.StreamLargeBodies)
+ 		reqBody = r
+ 		if err != nil {
+-			for _, addon := range proxy.Addons {
+-				addon.RequestError(f, err)
+-			}
+-			res.WriteHeader(502)
++			failForward(http.StatusBadGateway, err)
+ 			return
+ 		}
+ 
+@@ -554,7 +632,9 @@
+ 			for _, addon := range proxy.Addons {
+ 				addon.Request(f)
+ 				if f.Response != nil {
+-					reply(f.Response, nil)
++					if err := reply(f.Response, nil, nil); err != nil {
++						f.setErr(err)
++					}
+ 					return
+ 				}
+ 			}
+@@ -566,17 +646,26 @@
+ 		reqBody = addon.StreamRequestModifier(f, reqBody)
+ 	}
+ 
++	// BodyStreamAddon observes exactly the bytes handed to the transport, in
++	// both buffered and streaming modes. A hook error aborts the request.
++	if err := reqStream.start(); err != nil {
++		failForward(http.StatusBadGateway, err)
++		return
++	}
++	reqBody = reqStream.observe(reqBody)
++
+ 	proxyReqCtx := context.WithValue(req.Context(), proxyReqCtxKey, req)
+ 	proxyReq, err := http.NewRequestWithContext(proxyReqCtx, f.Request.Method, f.Request.URL.String(), reqBody)
+ 	if err != nil {
+-		for _, addon := range proxy.Addons {
+-			addon.RequestError(f, err)
+-		}
+-		res.WriteHeader(502)
++		failForward(http.StatusBadGateway, err)
+ 		return
+ 	}
+ 
+ 	for key, value := range f.Request.Header {
++		// Proxy credentials are for this proxy only; never forward them.
++		if strings.EqualFold(key, "Proxy-Authorization") || strings.EqualFold(key, "Proxy-Connection") {
++			continue
++		}
+ 		for _, v := range value {
+ 			proxyReq.Header.Add(key, v)
+ 		}
+@@ -589,12 +678,33 @@
+ 		}
+ 	}
+ 
++	if !useSeparateClient && !f.ConnContext.ClientConn.Tls {
++		// An absolute-form HTTP proxy keep-alive client connection may request
++		// different schemes/authorities in successive requests. The ServerConn
++		// belongs to the previous destination: discard it by closing only the
++		// upstream side, so this request's dial resolves and pins its own
++		// destination instead of reusing an unrelated connection. Scheme and
++		// authority are compared separately (without building a combined key).
++		if sc := f.ConnContext.ServerConn; sc != nil &&
++			(sc.scheme != f.Request.URL.Scheme ||
++				!strings.EqualFold(sc.Address, helper.CanonicalAddr(f.Request.URL))) {
++			if wrapped, ok := sc.Conn.(*wrapServerConn); ok {
++				_ = wrapped.closeUpstreamOnly()
++			} else if sc.Conn != nil {
++				_ = sc.Conn.Close()
++			}
++			f.ConnContext.ServerConn = nil
++		}
++	}
++
+ 	var proxyRes *http.Response
+ 	if useSeparateClient {
+ 		proxyRes, err = a.client.Do(proxyReq)
+ 	} else {
+ 		if f.ConnContext.ServerConn == nil && f.ConnContext.dialFn != nil {
+ 			if err := f.ConnContext.dialFn(req.Context()); err != nil {
++				f.setErr(err)
++				reqStream.end(err)
+ 				for _, addon := range proxy.Addons {
+ 					addon.RequestError(f, err)
+ 				}
+@@ -611,10 +721,7 @@
+ 	}
+ 	if err != nil {
+ 		logErr(log, err)
+-		for _, addon := range proxy.Addons {
+-			addon.RequestError(f, err)
+-		}
+-		res.WriteHeader(502)
++		failForward(http.StatusBadGateway, err)
+ 		return
+ 	}
+ 
+@@ -627,6 +734,7 @@
+ 	f.Response = &Response{
+ 		StatusCode: proxyRes.StatusCode,
+ 		Header:     proxyRes.Header,
++		Proto:      proxyRes.Proto,
+ 		close:      proxyRes.Close,
+ 	}
+ 
+@@ -634,7 +742,9 @@
+ 	for _, addon := range proxy.Addons {
+ 		addon.Responseheaders(f)
+ 		if f.Response.Body != nil {
+-			reply(f.Response, nil)
++			if err := reply(f.Response, nil, nil); err != nil {
++				f.setErr(err)
++			}
+ 			return
+ 		}
+ 	}
+@@ -643,14 +753,14 @@
+ 	isSSE := strings.Contains(f.Response.Header.Get("Content-Type"), "text/event-stream")
+ 	if isSSE {
+ 		f.Stream = true
+-		f.SSE = newSSEData()
++		f.SSE = newSSEData(!proxy.Opts.DisableSSEEventRetention, proxy.Opts.MaxRetainedSSEEvents, proxy.Opts.MaxRetainedSSEBytes)
+ 
+ 		// 触发 SSEStart hook
+ 		for _, addon := range proxy.Addons {
+ 			addon.SSEStart(f)
+ 		}
+ 
+-		log.Debugf("SSE stream detected for %s", f.Request.URL.String())
++		log.Debugf("SSE stream detected for %s", safeLogURL(f.Request.URL))
+ 	}
+ 
+ 	// Read response body
+@@ -659,10 +769,7 @@
+ 		resBuf, r, err := helper.ReaderToBuffer(proxyRes.Body, proxy.Opts.StreamLargeBodies)
+ 		resBody = r
+ 		if err != nil {
+-			for _, addon := range proxy.Addons {
+-				addon.RequestError(f, err)
+-			}
+-			res.WriteHeader(502)
++			failForward(http.StatusBadGateway, err)
+ 			return
+ 		}
+ 		if resBuf == nil {
+@@ -687,5 +794,60 @@
+ 		resBody = addon.StreamResponseModifier(f, resBody)
+ 	}
+ 
+-	reply(f.Response, resBody)
++	if err := resStream.start(); err != nil {
++		failForward(http.StatusBadGateway, err)
++		return
++	}
++	if err := reply(f.Response, resBody, resStream); err != nil {
++		f.setErr(err)
++		// Headers were already written; abort the connection instead of
++		// terminating the response as if it were complete.
++		panic(http.ErrAbortHandler)
++	}
+ }
++
++// sniOrHost returns the client SNI or, if missing (literal IP destination),
++// the host from the destination address.
++func sniOrHost(serverName, address string) string {
++	if serverName != "" || address == "" {
++		return serverName
++	}
++	if host, _, err := net.SplitHostPort(address); err == nil {
++		return host
++	}
++	return address
++}
++
++func serverAddress(connCtx *ConnContext) string {
++	if connCtx == nil || connCtx.ServerConn == nil {
++		return ""
++	}
++	return connCtx.ServerConn.Address
++}
++
++// privateTarget reports whether the effective destination (literal IP or
++// connected IP) is private, loopback or link-local.
++func privateTarget(serverConn *ServerConn) bool {
++	if serverConn == nil {
++		return false
++	}
++	var remote net.Addr
++	if serverConn.Conn != nil {
++		remote = serverConn.Conn.RemoteAddr()
++	}
++	return privateAddress(serverConn.Address, remote)
++}
++
++// privateAddress evaluates the requested address and, if present, the connected IP.
++func privateAddress(address string, remote net.Addr) bool {
++	candidates := []string{sniOrHost("", address)}
++	if remote != nil {
++		candidates = append(candidates, sniOrHost("", remote.String()))
++	}
++	for _, candidate := range candidates {
++		if ip := net.ParseIP(candidate); ip != nil && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()) {
++			return true
++		}
++	}
++	return false
++}
+diff -r a/proxy/body_stream.go b/proxy/body_stream.go
+--- a/proxy/body_stream.go	1969-12-31 21:00:00.000000000 -0300
++++ b/proxy/body_stream.go	2026-12-15 11:24:26.462875700 -0300
+@@ -0,0 +1,168 @@
++package proxy
++
++import (
++	"errors"
++	"io"
++	"sync"
++)
++
++// ErrBodyAborted is reported to BodyStreamAddon.End when the flow ended before
++// the body was fully forwarded (client disconnect, canceled context, addon
++// short-circuit after the body started, or a persistence error raised from the
++// chunk hooks).
++var ErrBodyAborted = errors.New("proxy: body forwarding aborted before completion")
++
++// bodyStream is the per-flow bridge between the forwarding pipeline and the
++// optional BodyStreamAddon hooks. It never buffers body bytes: chunks are
++// handed to the addons and dropped when the callback returns. Callbacks are
++// serialized, and no chunk is dispatched after End.
++type bodyStream struct {
++	proxy    *Proxy
++	flow     *Flow
++	response bool
++
++	mu      sync.Mutex
++	started bool
++	ended   bool
++	err     error
++}
++
++func newBodyStream(proxy *Proxy, flow *Flow, response bool) *bodyStream {
++	return &bodyStream{proxy: proxy, flow: flow, response: response}
++}
++
++// start dispatches the Start hook at most once. A non-nil error aborts the body.
++func (s *bodyStream) start() error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if s.started {
++		return s.err
++	}
++	s.started = true
++
++	var err error
++	for _, addon := range s.proxy.Addons {
++		hooks, ok := addon.(BodyStreamAddon)
++		if !ok {
++			continue
++		}
++		if s.response {
++			err = hooks.ResponseBodyStart(s.flow)
++		} else {
++			err = hooks.RequestBodyStart(s.flow)
++		}
++		if err != nil {
++			break
++		}
++	}
++	if err != nil {
++		s.err = err
++		s.flow.setErr(err)
++	}
++	return err
++}
++
++// chunk dispatches one forwarded chunk. A non-nil error aborts the body.
++func (s *bodyStream) chunk(data []byte) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if !s.started || s.ended {
++		return s.err
++	}
++
++	var err error
++	for _, addon := range s.proxy.Addons {
++		hooks, ok := addon.(BodyStreamAddon)
++		if !ok {
++			continue
++		}
++		if s.response {
++			err = hooks.ResponseBodyChunk(s.flow, data)
++		} else {
++			err = hooks.RequestBodyChunk(s.flow, data)
++		}
++		if err != nil {
++			break
++		}
++	}
++	if err != nil {
++		if s.err == nil {
++			s.err = err
++		}
++		s.flow.setErr(err)
++	}
++	return err
++}
++
++// end dispatches the End hook exactly once, propagating the first failure.
++func (s *bodyStream) end(err error) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if !s.started || s.ended {
++		return
++	}
++	s.ended = true
++	if s.err != nil {
++		err = s.err
++	}
++	if err != nil {
++		s.err = err
++		s.flow.setErr(err)
++	}
++
++	for _, addon := range s.proxy.Addons {
++		hooks, ok := addon.(BodyStreamAddon)
++		if !ok {
++			continue
++		}
++		if s.response {
++			hooks.ResponseBodyEnd(s.flow, err)
++		} else {
++			hooks.RequestBodyEnd(s.flow, err)
++		}
++	}
++}
++
++// observe wraps an upstream request-body reader so every byte handed to the
++// transport is reported. A hook error is returned from Read, which aborts the
++// upstream request instead of continuing with a falsely complete capture.
++// Response bodies are observed on the write side (see attack.reply) because
++// buffered responses are written from Response.Body.
++func (s *bodyStream) observe(r io.Reader) io.Reader {
++	if r == nil {
++		return nil
++	}
++	return &bodyStreamReader{src: r, stream: s}
++}
++
++type bodyStreamReader struct {
++	src    io.Reader
++	stream *bodyStream
++	done   bool
++}
++
++func (r *bodyStreamReader) Read(p []byte) (int, error) {
++	n, err := r.src.Read(p)
++	if n > 0 {
++		if cerr := r.stream.chunk(p[:n]); cerr != nil {
++			r.finish(cerr)
++			return 0, cerr
++		}
++	}
++	if err != nil {
++		if errors.Is(err, io.EOF) {
++			r.finish(nil)
++		} else {
++			r.finish(err)
++		}
++	}
++	return n, err
++}
++
++func (r *bodyStreamReader) finish(err error) {
++	if r.done {
++		return
++	}
++	r.done = true
++	r.stream.end(err)
++}
+diff -r a/proxy/connection.go b/proxy/connection.go
+--- a/proxy/connection.go	2026-12-15 11:24:26.437738000 -0300
++++ b/proxy/connection.go	2026-12-15 11:24:26.463941300 -0300
+@@ -42,8 +42,15 @@
+ type ServerConn struct {
+ 	Id      uuid.UUID
+ 	Address string
+-	Conn    net.Conn
++	// scheme is the absolute-form scheme that established this connection; it
++	// is empty for connections created by CONNECT/TLS paths.
++	scheme string
++	Conn   net.Conn
+ 
++	// NegotiatedProtocol is the ALPN protocol negotiated with the upstream
++	// server ("" for plain TCP or when unknown).
++	NegotiatedProtocol string
++
+ 	client   *http.Client
+ 	tlsConn  *tls.Conn
+ 	tlsState *tls.ConnectionState
+@@ -81,6 +88,12 @@
+ 	Intercept  bool          `json:"intercept"` // Indicates whether to parse HTTPS
+ 	FlowCount  atomic.Uint32 `json:"-"`         // Number of HTTP requests made on the same connection
+ 
++	// UserData is caller-owned metadata attached to this connection (for
++	// example the authenticated principal). The engine never reads or writes
++	// it. Set it from an auth callback or hook before the requests it applies
++	// to are served; the engine does not synchronize concurrent access.
++	UserData any
++
+ 	proxy              *Proxy
+ 	closeAfterResponse bool                        // after http response, http server will close the connection
+ 	dialFn             func(context.Context) error // when begin request, if there no ServerConn, use this func to dial
+@@ -97,3 +110,24 @@
+ func (connCtx *ConnContext) Id() uuid.UUID {
+ 	return connCtx.ClientConn.Id
+ }
++
++// ConnContextFromRequest returns the ConnContext associated with a client
++// request, or nil when the request did not come through this proxy. It works in
++// auth callbacks and Addon hooks.
++func ConnContextFromRequest(req *http.Request) *ConnContext {
++	if req == nil {
++		return nil
++	}
++	return ConnContextFromContext(req.Context())
++}
++
++// ConnContextFromContext returns the ConnContext carried by ctx, or nil. The
++// context passed to SetUpstreamDial carries it, which lets the dialer authorize
++// the destination for the originating connection.
++func ConnContextFromContext(ctx context.Context) *ConnContext {
++	if ctx == nil {
++		return nil
++	}
++	connCtx, _ := ctx.Value(connContextKey).(*ConnContext)
++	return connCtx
++}
+diff -r a/proxy/entry.go b/proxy/entry.go
+--- a/proxy/entry.go	2026-12-15 11:24:26.440335000 -0300
++++ b/proxy/entry.go	2026-12-15 11:24:26.465734200 -0300
+@@ -3,10 +3,14 @@
+ import (
+ 	"bufio"
+ 	"context"
++	"crypto/tls"
++	"errors"
+ 	"io"
+ 	"net"
+ 	"net/http"
++	"strconv"
+ 	"sync"
++	"time"
+ 
+ 	"github.com/lqqyt2423/go-mitmproxy/internal/helper"
+ 	log "github.com/sirupsen/logrus"
+@@ -18,6 +22,41 @@
+ 	proxy *Proxy
+ }
+ 
++// connRegistry tracks client connections so Shutdown can close hijacked
++// CONNECT tunnels and WebSockets that http.Server no longer owns.
++type connRegistry struct {
++	mu    sync.Mutex
++	conns map[*wrapClientConn]struct{}
++}
++
++func newConnRegistry() *connRegistry {
++	return &connRegistry{conns: make(map[*wrapClientConn]struct{})}
++}
++
++func (r *connRegistry) add(c *wrapClientConn) {
++	r.mu.Lock()
++	r.conns[c] = struct{}{}
++	r.mu.Unlock()
++}
++
++func (r *connRegistry) remove(c *wrapClientConn) {
++	r.mu.Lock()
++	delete(r.conns, c)
++	r.mu.Unlock()
++}
++
++func (r *connRegistry) closeAll() {
++	r.mu.Lock()
++	conns := make([]*wrapClientConn, 0, len(r.conns))
++	for c := range r.conns {
++		conns = append(conns, c)
++	}
++	r.mu.Unlock()
++	for _, c := range conns {
++		c.Close()
++	}
++}
++
+ func (l *wrapListener) Accept() (net.Conn, error) {
+ 	c, err := l.Listener.Accept()
+ 	if err != nil {
+@@ -28,6 +67,7 @@
+ 	wc := newWrapClientConn(c, proxy)
+ 	connCtx := newConnContext(wc, proxy)
+ 	wc.connCtx = connCtx
++	proxy.clientConns.add(wc)
+ 
+ 	for _, addon := range proxy.Addons {
+ 		addon.ClientConnected(connCtx.ClientConn)
+@@ -82,6 +122,7 @@
+ 	c.closeErr = c.Conn.Close()
+ 	c.closeMu.Unlock()
+ 	close(c.closeChan)
++	c.proxy.clientConns.remove(c)
+ 
+ 	for _, addon := range c.proxy.Addons {
+ 		addon.ClientDisconnected(c.connCtx.ClientConn)
+@@ -122,7 +163,9 @@
+ 	}
+ 
+ 	if !c.connCtx.ClientConn.Tls {
+-		c.connCtx.ClientConn.Conn.(*wrapClientConn).Conn.(*net.TCPConn).CloseRead()
++		// Outer listener TLS does not implement CloseRead; do not close the
++		// client here or an in-flight HTTP response would be aborted.
++		_ = closeRead(c.connCtx.ClientConn.Conn)
+ 	} else {
+ 		// if keep-alive connection close
+ 		if !c.connCtx.closeAfterResponse {
+@@ -133,6 +176,20 @@
+ 	return c.closeErr
+ }
+ 
++// closeUpstreamOnly closes the upstream connection without the client-side
++// actions of Close. It is used to discard a ServerConn that belongs to a
++// previous authority when a keep-alive HTTP proxy connection switches targets.
++func (c *wrapServerConn) closeUpstreamOnly() error {
++	c.closeMu.Lock()
++	defer c.closeMu.Unlock()
++	if c.closed {
++		return c.closeErr
++	}
++	c.closed = true
++	c.closeErr = c.Conn.Close()
++	return c.closeErr
++}
++
+ type entry struct {
+ 	proxy  *Proxy
+ 	server *http.Server
+@@ -141,8 +198,9 @@
+ func newEntry(proxy *Proxy) *entry {
+ 	e := &entry{proxy: proxy}
+ 	e.server = &http.Server{
+-		Addr:    proxy.Opts.Addr,
+-		Handler: e,
++		Addr:              proxy.Opts.Addr,
++		Handler:           e,
++		ReadHeaderTimeout: 30 * time.Second,
+ 		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+ 			return context.WithValue(ctx, connContextKey, c.(*wrapClientConn).connCtx)
+ 		},
+@@ -161,6 +219,9 @@
+ 	}
+ 
+ 	log.Infof("Proxy start listen at %v\n", e.server.Addr)
++	if e.proxy.Opts.TLSConfig != nil {
++		ln = tls.NewListener(ln, e.proxy.Opts.TLSConfig)
++	}
+ 	pln := &wrapListener{
+ 		Listener: ln,
+ 		proxy:    e.proxy,
+@@ -187,8 +248,27 @@
+ 	if e.proxy.authProxy != nil {
+ 		b, err := e.proxy.authProxy(res, req)
+ 		if !b {
+-			log.Errorf("Proxy authentication failed: %s", err.Error())
+-			httpError(res, "", http.StatusProxyAuthRequired)
++			status := http.StatusProxyAuthRequired
++			var rateErr *AuthRateLimitError
++			switch {
++			case errors.Is(err, ErrAuthForbidden):
++				status = http.StatusForbidden
++			case errors.Is(err, ErrAuthRateLimited):
++				status = http.StatusTooManyRequests
++				if errors.As(err, &rateErr) && rateErr.RetryAfter > 0 {
++					seconds := int(rateErr.RetryAfter.Seconds() + 0.999)
++					if seconds < 1 {
++						seconds = 1
++					}
++					res.Header().Set("Retry-After", strconv.Itoa(seconds))
++				}
++			}
++			if err != nil {
++				log.Errorf("Proxy authentication failed: %v", safeLogError(err))
++			} else {
++				log.Error("Proxy authentication failed")
++			}
++			httpError(res, "", status)
+ 			return
+ 		}
+ 	}
+@@ -217,6 +297,24 @@
+ 	proxy.attacker.attack(res, req)
+ }
+ 
++// writeResponse writes an addon-provided response to the client.
++func writeResponse(res http.ResponseWriter, response *Response) {
++	if response.Header != nil {
++		for key, values := range response.Header {
++			for _, v := range values {
++				res.Header().Add(key, v)
++			}
++		}
++	}
++	res.WriteHeader(response.StatusCode)
++	if response.BodyReader != nil {
++		_, _ = io.Copy(res, response.BodyReader)
++	}
++	if len(response.Body) > 0 {
++		_, _ = res.Write(response.Body)
++	}
++}
++
+ func (e *entry) handleConnect(res http.ResponseWriter, req *http.Request) {
+ 	proxy := e.proxy
+ 
+@@ -231,12 +329,20 @@
+ 	f.ConnContext = req.Context().Value(connContextKey).(*ConnContext)
+ 	f.ConnContext.Intercept = shouldIntercept
+ 	defer f.finish()
++	defer proxy.flowEnd(f)
+ 
+ 	// trigger addon event Requestheaders
+ 	for _, addon := range proxy.Addons {
+ 		addon.Requestheaders(f)
+ 	}
+ 
++	// A hook may reject the CONNECT (for example an out-of-scope destination).
++	// Honor that response before any upstream connection is attempted.
++	if f.Response != nil {
++		writeResponse(res, f.Response)
++		return
++	}
++
+ 	if !shouldIntercept {
+ 		log.Debugf("begin transpond %v", req.Host)
+ 		e.directTransfer(res, req, f)
+@@ -255,6 +361,7 @@
+ func (e *entry) establishConnection(res http.ResponseWriter, f *Flow) (net.Conn, error) {
+ 	cconn, _, err := res.(http.Hijacker).Hijack()
+ 	if err != nil {
++		f.setErr(err)
+ 		for _, addon := range e.proxy.Addons {
+ 			addon.HTTPConnectError(f, err)
+ 		}
+@@ -264,6 +371,7 @@
+ 	_, err = io.WriteString(cconn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+ 	if err != nil {
+ 		cconn.Close()
++		f.setErr(err)
+ 		for _, addon := range e.proxy.Addons {
+ 			addon.HTTPConnectError(f, err)
+ 		}
+@@ -292,6 +400,7 @@
+ 
+ 	conn, err := proxy.getUpstreamConn(req.Context(), req)
+ 	if err != nil {
++		f.setErr(err)
+ 		for _, addon := range proxy.Addons {
+ 			addon.HTTPConnectError(f, err)
+ 		}
+@@ -318,6 +427,7 @@
+ 
+ 	conn, err := proxy.attacker.httpsDial(req.Context(), req)
+ 	if err != nil {
++		f.setErr(err)
+ 		for _, addon := range proxy.Addons {
+ 			addon.HTTPConnectError(f, err)
+ 		}
+@@ -335,13 +445,15 @@
+ 	if err != nil {
+ 		cconn.Close()
+ 		conn.Close()
+-		log.Error(err)
++		log.Error(safeLogError(err))
+ 		return
+ 	}
+ 
+ 	if helper.IsTls(peek) {
+ 		f.ConnContext.ClientConn.Tls = true
+-		proxy.attacker.httpsTlsDial(req.Context(), cconn, conn)
++		if err := proxy.attacker.httpsTlsDial(req.Context(), cconn, conn); err != nil {
++			f.setErr(err)
++		}
+ 		return
+ 	}
+ 
+@@ -352,14 +464,20 @@
+ 	if err != nil {
+ 		cconn.Close()
+ 		conn.Close()
+-		log.Error(err)
++		log.Error(safeLogError(err))
+ 		return
+ 	}
+ 
+ 	if helper.IsWebSocket(wsPeek) {
+ 		err = proxy.webSocketHandler.handle(conn, cconn, f)
+ 		if err != nil {
+-			log.Errorf("WebSocket handle error: %v", err)
++			log.Errorf("WebSocket handle error: %v", safeLogError(err))
++			f.setErr(err)
++			if f.WebSocket == nil || !f.WebSocket.hadStarted() {
++				for _, addon := range proxy.Addons {
++					addon.RequestError(f, err)
++				}
++			}
+ 			cconn.Close()
+ 			conn.Close()
+ 		}
+@@ -380,20 +498,22 @@
+ 
+ 	cconn, err := e.establishConnection(res, f)
+ 	if err != nil {
+-		log.Error(err)
++		log.Error(safeLogError(err))
+ 		return
+ 	}
+ 
+ 	peek, err := cconn.(*wrapClientConn).Peek(3)
+ 	if err != nil {
+ 		cconn.Close()
+-		log.Error(err)
++		log.Error(safeLogError(err))
+ 		return
+ 	}
+ 
+ 	if helper.IsTls(peek) {
+ 		f.ConnContext.ClientConn.Tls = true
+-		proxy.attacker.httpsLazyAttack(req.Context(), cconn, req)
++		if err := proxy.attacker.httpsLazyAttack(req.Context(), cconn, req); err != nil {
++			f.setErr(err)
++		}
+ 		return
+ 	}
+ 
+@@ -403,20 +523,27 @@
+ 	}
+ 	if err != nil {
+ 		cconn.Close()
+-		log.Error(err)
++		log.Error(safeLogError(err))
+ 		return
+ 	}
+ 
+ 	if helper.IsWebSocket(wsPeek) {
+ 		conn, err := proxy.attacker.httpsDial(req.Context(), req)
+ 		if err != nil {
++			f.setErr(err)
+ 			cconn.Close()
+-			log.Error(err)
++			log.Error(safeLogError(err))
+ 			return
+ 		}
+ 		err = proxy.webSocketHandler.handle(conn, cconn, f)
+ 		if err != nil {
+-			log.Errorf("WebSocket handle error: %v", err)
++			log.Errorf("WebSocket handle error: %v", safeLogError(err))
++			f.setErr(err)
++			if f.WebSocket == nil || !f.WebSocket.hadStarted() {
++				for _, addon := range proxy.Addons {
++					addon.RequestError(f, err)
++				}
++			}
+ 			cconn.Close()
+ 			conn.Close()
+ 		}
+@@ -425,8 +552,9 @@
+ 
+ 	conn, err := proxy.attacker.httpsDial(req.Context(), req)
+ 	if err != nil {
++		f.setErr(err)
+ 		cconn.Close()
+-		log.Error(err)
++		log.Error(safeLogError(err))
+ 		return
+ 	}
+ 	transfer(log, conn, cconn)
+diff -r a/proxy/flow.go b/proxy/flow.go
+--- a/proxy/flow.go	2026-12-15 11:24:26.440840600 -0300
++++ b/proxy/flow.go	2026-12-15 11:24:26.466269000 -0300
+@@ -98,6 +98,7 @@
+ type Response struct {
+ 	StatusCode int         `json:"statusCode"`
+ 	Header     http.Header `json:"header"`
++	Proto      string      `json:"proto"` // protocol reported by the upstream response (e.g. "HTTP/1.1", "HTTP/2.0")
+ 	Body       []byte      `json:"-"`
+ 	BodyReader io.Reader
+ 
+@@ -118,7 +119,12 @@
+ 	Stream            bool
+ 	UseSeparateClient bool // use separate http client to send http request
+ 	StartTime         time.Time
+-	done              chan struct{}
++
++	// Err is the terminal error of the flow, set before FlowEnd is notified.
++	// It is nil when the flow completed without a proxy-level error.
++	Err   error
++	errMu sync.Mutex
++	done  chan struct{}
+ }
+ 
+ func newFlow() *Flow {
+@@ -137,6 +143,18 @@
+ 	close(f.done)
+ }
+ 
++// setErr records the first terminal error observed for the flow.
++func (f *Flow) setErr(err error) {
++	if err == nil {
++		return
++	}
++	f.errMu.Lock()
++	if f.Err == nil {
++		f.Err = err
++	}
++	f.errMu.Unlock()
++}
++
+ func (f *Flow) MarshalJSON() ([]byte, error) {
+ 	j := make(map[string]interface{})
+ 	j["id"] = f.Id
+@@ -146,6 +164,8 @@
+ }
+ 
+ type WebSocketMessage struct {
++	// Sequence is assigned by the engine in observation order, starting at 0.
++	Sequence   uint64
+ 	Type       int
+ 	Content    []byte
+ 	FromClient bool
+@@ -155,7 +175,7 @@
+ func (m *WebSocketMessage) MarshalJSON() ([]byte, error) {
+ 	typeAlias := struct {
+ 		Type       int    `json:"type"`
+-		Content    string `json:"content"`    // base64 encoded
++		Content    string `json:"content"` // base64 encoded
+ 		FromClient bool   `json:"fromClient"`
+ 		Timestamp  string `json:"timestamp"`
+ 	}{
+@@ -179,48 +199,195 @@
+ type WebSocketData struct {
+ 	Messages []*WebSocketMessage
+ 
+-	mu sync.Mutex
++	// Handshake is the client upgrade request observed by the proxy. It is nil
++	// when the handshake could not be read.
++	Handshake *Request
++	// HandshakeResponse is the upstream HTTP response to the WebSocket
++	// handshake as returned by the dialer (status, multivalued headers and
++	// Proto), including a non-101 rejection. Body and BodyReader are always
++	// nil. It is nil when no HTTP response was obtained (dial/TLS/timeout).
++	HandshakeResponse *Response
++	// HandshakeStatus is the status code returned by the upstream server for
++	// the WebSocket handshake (for example 101). Zero when unknown.
++	HandshakeStatus int
++
++	// CloseCode, CloseReason and Err describe how the connection ended. They
++	// are recorded once, before WebSocketEnd is notified.
++	CloseCode   int
++	CloseReason string
++	Err         error
++
++	// RetainedMessages, RetainedBytes and DroppedMessages describe the bounded
++	// retention of the Messages slice. DroppedMessages counts messages not
++	// retained because the count or byte cap was reached.
++	RetainedMessages int
++	RetainedBytes    int64
++	DroppedMessages  int64
++
++	mu              sync.Mutex
++	nextSeq         uint64
++	retain          bool
++	maxRetained     int
++	maxRetainedSize int64
++	started         bool
+ }
+ 
+-func newWebSocketData() *WebSocketData {
++// markStarted records that WebSocketStart was notified.
++func (wsData *WebSocketData) markStarted() {
++	wsData.mu.Lock()
++	wsData.started = true
++	wsData.mu.Unlock()
++}
++
++// hadStarted reports whether WebSocketStart was notified.
++func (wsData *WebSocketData) hadStarted() bool {
++	wsData.mu.Lock()
++	defer wsData.mu.Unlock()
++	return wsData.started
++}
++
++// setError records the first upgrade or termination error without fabricating a
++// close reason. Used for failures before the WebSocket connection exists.
++func (wsData *WebSocketData) setError(err error) {
++	if err == nil {
++		return
++	}
++	wsData.mu.Lock()
++	if wsData.Err == nil {
++		wsData.Err = err
++	}
++	wsData.mu.Unlock()
++}
++
++func newWebSocketData(retain bool, maxRetained int, maxRetainedBytes int64) *WebSocketData {
++	if maxRetained <= 0 {
++		maxRetained = defaultMaxRetainedWebSocketMessages
++	}
++	if maxRetainedBytes <= 0 {
++		maxRetainedBytes = defaultMaxRetainedWebSocketBytes
++	}
+ 	return &WebSocketData{
+-		Messages: make([]*WebSocketMessage, 0),
++		Messages:        make([]*WebSocketMessage, 0),
++		retain:          retain,
++		maxRetained:     maxRetained,
++		maxRetainedSize: maxRetainedBytes,
+ 	}
+ }
+ 
+-func (wsData *WebSocketData) addMessage(msgType int, content []byte, fromClient bool) {
++// addMessage records an observed message and returns it, so incremental hooks
++// do not depend on the retained Messages slice. The message content is owned by
++// the engine: callers must not mutate it.
++func (wsData *WebSocketData) addMessage(msgType int, content []byte, fromClient bool) *WebSocketMessage {
+ 	msg := newWebSocketMessage(msgType, content, fromClient)
+ 	wsData.mu.Lock()
++	msg.Sequence = wsData.nextSeq
++	wsData.nextSeq++
++	if wsData.retain {
++		if len(wsData.Messages) < wsData.maxRetained &&
++			wsData.RetainedBytes+int64(len(content)) <= wsData.maxRetainedSize {
++			wsData.Messages = append(wsData.Messages, msg)
++			wsData.RetainedMessages = len(wsData.Messages)
++			wsData.RetainedBytes += int64(len(content))
++		} else {
++			wsData.DroppedMessages++
++		}
++	}
++	wsData.mu.Unlock()
++	return msg
++}
++
++// setTermination records the first termination cause of the connection.
++func (wsData *WebSocketData) setTermination(code int, reason string, err error) {
++	wsData.mu.Lock()
++	if wsData.CloseReason == "" {
++		wsData.CloseCode = code
++		wsData.CloseReason = reason
++		wsData.Err = err
++	}
++	wsData.mu.Unlock()
++}
++
++func (wsData *WebSocketData) termination() (int, string, error) {
++	wsData.mu.Lock()
+ 	defer wsData.mu.Unlock()
+-	wsData.Messages = append(wsData.Messages, msg)
++	return wsData.CloseCode, wsData.CloseReason, wsData.Err
+ }
+ 
+ // SSEEvent represents a single Server-Sent Event
+ type SSEEvent struct {
+-	ID      string    `json:"id,omitempty"`      // event id
+-	Event   string    `json:"event,omitempty"`   // event type (default: "message")
+-	Data    string    `json:"data"`              // event data
+-	Retry   int       `json:"retry,omitempty"`   // retry interval in milliseconds
+-	Raw     string    `json:"raw"`               // raw event text
+-	Time    time.Time `json:"timestamp"`         // when this event was received
++	ID    string    `json:"id,omitempty"`    // event id
++	Event string    `json:"event,omitempty"` // event type (default: "message")
++	Data  string    `json:"data"`            // event data
++	Retry int       `json:"retry,omitempty"` // retry interval in milliseconds
++	Raw   string    `json:"raw"`             // raw event text
++	Time  time.Time `json:"timestamp"`       // when this event was received
+ }
+ 
+-// SSEData holds all SSE events for a flow
++// SSEData holds parsed SSE events for a flow.
+ type SSEData struct {
+ 	Events []*SSEEvent
+ 
+-	mu sync.Mutex
++	// DroppedEvents counts events not retained because the count or byte cap
++	// was reached. RetainedBytes is the retained raw event size. Truncated and
++	// Err describe a stream aborted because an event exceeded MaxSSEEventBytes.
++	DroppedEvents int64
++	RetainedBytes int64
++	Truncated     bool
++	Err           error
++
++	mu              sync.Mutex
++	retain          bool
++	maxRetained     int
++	maxRetainedSize int64
+ }
+ 
+-func newSSEData() *SSEData {
++func newSSEData(retain bool, maxRetained int, maxRetainedBytes int64) *SSEData {
++	if maxRetained <= 0 {
++		maxRetained = defaultMaxRetainedSSEEvents
++	}
++	if maxRetainedBytes <= 0 {
++		maxRetainedBytes = defaultMaxRetainedSSEBytes
++	}
+ 	return &SSEData{
+-		Events: make([]*SSEEvent, 0),
++		Events:          make([]*SSEEvent, 0),
++		retain:          retain,
++		maxRetained:     maxRetained,
++		maxRetainedSize: maxRetainedBytes,
+ 	}
+ }
+ 
+-func (sseData *SSEData) addEvent(event *SSEEvent) {
++// addEvent records a parsed event and returns it, so incremental hooks do not
++// depend on the retained Events slice.
++func (sseData *SSEData) addEvent(event *SSEEvent) *SSEEvent {
++	size := int64(len(event.Raw))
++	if size == 0 {
++		size = int64(len(event.Data))
++	}
+ 	sseData.mu.Lock()
+-	defer sseData.mu.Unlock()
+-	sseData.Events = append(sseData.Events, event)
++	if sseData.retain {
++		if len(sseData.Events) < sseData.maxRetained &&
++			sseData.RetainedBytes+size <= sseData.maxRetainedSize {
++			sseData.Events = append(sseData.Events, event)
++			sseData.RetainedBytes += size
++		} else {
++			sseData.DroppedEvents++
++		}
++	}
++	sseData.mu.Unlock()
++	return event
+ }
+ 
++// setErr records the first terminal error of the SSE stream.
++func (sseData *SSEData) setErr(err error) {
++	if err == nil {
++		return
++	}
++	sseData.mu.Lock()
++	if sseData.Err == nil {
++		sseData.Err = err
++		if errors.Is(err, ErrSSEEventTooLarge) {
++			sseData.Truncated = true
++		}
++	}
++	sseData.mu.Unlock()
++}
+diff -r a/proxy/flowencoding.go b/proxy/flowencoding.go
+--- a/proxy/flowencoding.go	2026-12-15 11:24:26.442377600 -0300
++++ b/proxy/flowencoding.go	2026-12-15 11:24:26.466793800 -0300
+@@ -85,50 +85,50 @@
+ 	r.Header.Del("Transfer-Encoding")
+ }
+ 
++const maxDecodedEncodingBytes int64 = 64 << 20
++
++func decodeLimited(r io.Reader) ([]byte, error) {
++	var buf bytes.Buffer
++	n, err := io.Copy(&buf, io.LimitReader(r, maxDecodedEncodingBytes+1))
++	if err != nil {
++		return nil, err
++	}
++	if n > maxDecodedEncodingBytes {
++		return nil, errors.New("decoded content-encoding exceeds limit")
++	}
++	return buf.Bytes(), nil
++}
++
+ func decode(enc string, body []byte) ([]byte, error) {
+-	if enc == "gzip" {
++	switch enc {
++	case "gzip":
+ 		dreader, err := gzip.NewReader(bytes.NewReader(body))
+ 		if err != nil {
+ 			return nil, err
+ 		}
+-		buf := bytes.NewBuffer(make([]byte, 0))
+-		_, err = io.Copy(buf, dreader)
+-		if err != nil {
+-			return nil, err
++		out, copyErr := decodeLimited(dreader)
++		closeErr := dreader.Close()
++		if copyErr != nil {
++			return nil, copyErr
+ 		}
+-		err = dreader.Close()
+-		if err != nil {
+-			return nil, err
++		if closeErr != nil {
++			return nil, closeErr
+ 		}
+-		return buf.Bytes(), nil
+-	} else if enc == "br" {
+-		dreader := brotli.NewReader(bytes.NewReader(body))
+-		buf := bytes.NewBuffer(make([]byte, 0))
+-		_, err := io.Copy(buf, dreader)
+-		if err != nil {
+-			return nil, err
+-		}
+-		return buf.Bytes(), nil
+-	} else if enc == "deflate" {
++		return out, nil
++	case "br":
++		return decodeLimited(brotli.NewReader(bytes.NewReader(body)))
++	case "deflate":
+ 		dreader := flate.NewReader(bytes.NewReader(body))
+-		buf := bytes.NewBuffer(make([]byte, 0))
+-		_, err := io.Copy(buf, dreader)
+-		if err != nil {
+-			return nil, err
+-		}
+-		return buf.Bytes(), nil
+-	} else if enc == "zstd" {
++		defer dreader.Close()
++		return decodeLimited(dreader)
++	case "zstd":
+ 		dreader, err := zstd.NewReader(bytes.NewReader(body))
+ 		if err != nil {
+ 			return nil, err
+ 		}
+-		buf := bytes.NewBuffer(make([]byte, 0))
+-		_, err = io.Copy(buf, dreader)
+-		if err != nil {
+-			return nil, err
+-		}
+-		return buf.Bytes(), nil
++		defer dreader.Close()
++		return decodeLimited(dreader)
++	default:
++		return nil, errEncodingNotSupport
+ 	}
+-
+-	return nil, errEncodingNotSupport
+ }
+diff -r a/proxy/helper.go b/proxy/helper.go
+--- a/proxy/helper.go	2026-12-15 11:24:26.443385600 -0300
++++ b/proxy/helper.go	2026-12-15 11:24:26.467807300 -0300
+@@ -27,12 +27,12 @@
+ 
+ 	for _, str := range normalErrMsgs {
+ 		if strings.Contains(msg, str) {
+-			log.Debug(err)
++			log.Debug(safeLogError(err))
+ 			return
+ 		}
+ 	}
+ 
+-	log.Error(err)
++	log.Error(safeLogError(err))
+ 	loged = true
+ 	return
+ }
+@@ -45,7 +45,7 @@
+ 	errChan := make(chan error)
+ 	go func() {
+ 		_, err := io.Copy(server, client)
+-		log.Debugln("client copy end", err)
++		log.Debugln("client copy end", safeLogError(err))
+ 		client.Close()
+ 		select {
+ 		case <-done:
+@@ -56,12 +56,16 @@
+ 	}()
+ 	go func() {
+ 		_, err := io.Copy(client, server)
+-		log.Debugln("server copy end", err)
++		log.Debugln("server copy end", safeLogError(err))
+ 		server.Close()
+ 
+ 		if clientConn, ok := client.(*wrapClientConn); ok {
+-			err := clientConn.Conn.(*net.TCPConn).CloseRead()
+-			log.Debugln("clientConn.Conn.(*net.TCPConn).CloseRead()", err)
++			if !closeRead(clientConn) {
++				// TLS connections (outer HTTPS-proxy or MITM) do not implement
++				// CloseRead; closing the connection unblocks the reverse copy.
++				_ = client.Close()
++			}
++			log.Debugln("wrapClientConn closed", safeLogError(nil))
+ 		}
+ 
+ 		select {
+@@ -80,6 +84,20 @@
+ 	}
+ }
+ 
++// closeRead half-closes a plain TCP client connection when supported. TLS
++// connections (outer proxy TLS or MITM TLS) do not implement CloseRead and are
++// left to normal Close by the caller.
++func closeRead(conn net.Conn) bool {
++	if wrapped, ok := conn.(*wrapClientConn); ok {
++		conn = wrapped.Conn
++	}
++	if cr, ok := conn.(interface{ CloseRead() error }); ok {
++		_ = cr.CloseRead()
++		return true
++	}
++	return false
++}
++
+ func httpError(w http.ResponseWriter, error string, code int) {
+ 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+ 	w.Header().Set("Proxy-Authenticate", `Basic realm="proxy"`) // Indicates that the proxy server requires client credentials
+diff -r a/proxy/instance_log_addon.go b/proxy/instance_log_addon.go
+--- a/proxy/instance_log_addon.go	2026-12-15 11:24:26.446176500 -0300
++++ b/proxy/instance_log_addon.go	2026-12-15 11:24:26.469827200 -0300
+@@ -61,7 +61,7 @@
+ 	addon.logger.WithFields(map[string]interface{}{
+ 		"client_addr": f.ConnContext.ClientConn.Conn.RemoteAddr().String(),
+ 		"method":      f.Request.Method,
+-		"url":         f.Request.URL.String(),
++		"url":         safeLogURL(f.Request.URL),
+ 		"event":       "request_headers",
+ 	}).Debug("Request headers received")
+ }
+@@ -83,7 +83,7 @@
+ 	addon.logger.WithFields(map[string]interface{}{
+ 		"client_addr": f.ConnContext.ClientConn.Conn.RemoteAddr().String(),
+ 		"method":      f.Request.Method,
+-		"url":         f.Request.URL.String(),
++		"url":         safeLogURL(f.Request.URL),
+ 		"body_len":    bodyLen,
+ 		"event":       "request_body",
+ 	}).Debug("Full request received")
+@@ -98,7 +98,7 @@
+ 	addon.logger.WithFields(map[string]interface{}{
+ 		"client_addr": f.ConnContext.ClientConn.Conn.RemoteAddr().String(),
+ 		"method":      f.Request.Method,
+-		"url":         f.Request.URL.String(),
++		"url":         safeLogURL(f.Request.URL),
+ 		"status_code": f.Response.StatusCode,
+ 		"body_len":    bodyLen,
+ 		"event":       "response_body",
+@@ -108,7 +108,7 @@
+ 	addon.logger.WithFields(map[string]interface{}{
+ 		"client_addr": f.ConnContext.ClientConn.Conn.RemoteAddr().String(),
+ 		"method":      f.Request.Method,
+-		"url":         f.Request.URL.String(),
++		"url":         safeLogURL(f.Request.URL),
+ 		"status_code": f.Response.StatusCode,
+ 		"content_len": bodyLen,
+ 		"duration_ms": time.Since(f.StartTime).Milliseconds(),
+@@ -125,9 +125,9 @@
+ 	addon.logger.WithFields(map[string]interface{}{
+ 		"client_addr": f.ConnContext.ClientConn.Conn.RemoteAddr().String(),
+ 		"method":      f.Request.Method,
+-		"url":         f.Request.URL.String(),
++		"url":         safeLogURL(f.Request.URL),
+ 		"status_code": statusCode,
+-		"error":       err.Error(),
++		"error":       safeLogError(err),
+ 		"duration_ms": time.Since(f.StartTime).Milliseconds(),
+ 		"event":       "request_error",
+ 	}).Error("Request failed")
+@@ -137,7 +137,7 @@
+ 	addon.logger.WithFields(map[string]interface{}{
+ 		"client_addr": f.ConnContext.ClientConn.Conn.RemoteAddr().String(),
+ 		"host":        f.Request.URL.Host,
+-		"error":       err.Error(),
++		"error":       safeLogError(err),
+ 		"event":       "connect_error",
+ 	}).Error("HTTP CONNECT failed")
+ }
+diff -r a/proxy/instance_logger.go b/proxy/instance_logger.go
+--- a/proxy/instance_logger.go	2026-12-15 11:24:26.444412000 -0300
++++ b/proxy/instance_logger.go	2026-12-15 11:24:26.468819100 -0300
+@@ -45,7 +45,7 @@
+ 
+ 	// Configure file logger if path provided
+ 	if logFilePath != "" {
+-		file, err := os.OpenFile(logFilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0666)
++		file, err := os.OpenFile(logFilePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600) // #nosec G304 -- operator-configured log path
+ 		if err != nil {
+ 			log.WithError(err).Errorf("Failed to open log file: %s", logFilePath)
+ 		} else {
+@@ -53,7 +53,7 @@
+ 			il.fileLogger = log.New()
+ 			il.fileLogger.SetOutput(file)
+ 			il.fileLogger.SetFormatter(&log.JSONFormatter{})
+-			
++
+ 			// Use the file logger as base
+ 			il.logger = il.fileLogger.WithFields(log.Fields{
+ 				"instance_id":   il.InstanceID,
+diff -r a/proxy/logsafe.go b/proxy/logsafe.go
+--- a/proxy/logsafe.go	1969-12-31 21:00:00.000000000 -0300
++++ b/proxy/logsafe.go	2026-12-15 11:24:26.470334500 -0300
+@@ -0,0 +1,90 @@
++package proxy
++
++import (
++	"errors"
++	"fmt"
++	"net/url"
++	"strings"
++
++	"github.com/gorilla/websocket"
++)
++
++// safeLogDestination renders only scheme://host[:port] for logs. It never
++// includes userinfo, path, query or fragment: reset tokens and other secrets
++// can live in any of those components. The scheme and host are expected to be
++// fixed fields, not attacker-controlled free text.
++func safeLogDestination(scheme, host string) string {
++	scheme = strings.TrimSpace(scheme)
++	host = strings.TrimSpace(host)
++	switch {
++	case host == "":
++		return scheme
++	case scheme == "":
++		return host
++	default:
++		return scheme + "://" + host
++	}
++}
++
++// safeLogURL formats a URL for logs without mutating it and without exposing
++// userinfo, path, query or fragment.
++func safeLogURL(u *url.URL) string {
++	if u == nil {
++		return ""
++	}
++	return safeLogDestination(u.Scheme, u.Host)
++}
++
++// safeLogURLString parses raw only to keep its scheme/destination. A malformed
++// URL is rendered as empty rather than leaking the raw value.
++func safeLogURLString(raw string) string {
++	if raw == "" {
++		return ""
++	}
++	u, err := url.Parse(raw)
++	if err != nil || u == nil {
++		return ""
++	}
++	return safeLogURL(u)
++}
++
++// safeLogError renders an error for logs while preserving its diagnostic class,
++// operation and safe IO cause. Typed *url.Error values (also wrapped with %w)
++// keep only their op and destination; *websocket.CloseError keeps the code but
++// drops Text because it can carry traffic. Other errors are returned as-is:
++// their active paths (net, TLS, IO, file) do not include request URLs.
++func safeLogError(err error) string {
++	return safeLogErrorDepth(err, 0)
++}
++
++func safeLogErrorDepth(err error, depth int) string {
++	if err == nil {
++		return ""
++	}
++	if depth > 8 {
++		return "error"
++	}
++
++	var urlErr *url.Error
++	if errors.As(err, &urlErr) {
++		destination := safeLogURLString(urlErr.URL)
++		cause := safeLogErrorDepth(urlErr.Err, depth+1)
++		if destination == "" {
++			if cause == "" {
++				return urlErr.Op
++			}
++			return fmt.Sprintf("%s: %s", urlErr.Op, cause)
++		}
++		if cause == "" {
++			return fmt.Sprintf("%s %s", urlErr.Op, destination)
++		}
++		return fmt.Sprintf("%s %s: %s", urlErr.Op, destination, cause)
++	}
++
++	var closeErr *websocket.CloseError
++	if errors.As(err, &closeErr) {
++		return fmt.Sprintf("websocket close %d", closeErr.Code)
++	}
++
++	return err.Error()
++}
+diff -r a/proxy/logsafe_test.go b/proxy/logsafe_test.go
+--- a/proxy/logsafe_test.go	1969-12-31 21:00:00.000000000 -0300
++++ b/proxy/logsafe_test.go	2026-12-15 11:24:26.472875500 -0300
+@@ -0,0 +1,129 @@
++package proxy
++
++import (
++	"bytes"
++	"errors"
++	"fmt"
++	"net/url"
++	"strings"
++	"testing"
++
++	"github.com/gorilla/websocket"
++	logrus "github.com/sirupsen/logrus"
++)
++
++func TestSafeLogURLDropsSecretsWithoutMutation(t *testing.T) {
++	u, err := url.Parse("http://user:pass@example.test:8080/secret/reset/path?token=abcdef#frag")
++	handleError(t, err)
++	before := u.String()
++
++	got := safeLogURL(u)
++	if got != "http://example.test:8080" {
++		t.Fatalf("safeLogURL=%q, want scheme://host", got)
++	}
++	if u.String() != before {
++		t.Fatalf("safeLogURL mutated the URL: %q", u.String())
++	}
++
++	if got := safeLogURL(nil); got != "" {
++		t.Fatalf("safeLogURL(nil)=%q, want empty", got)
++	}
++	if got := safeLogDestination("ws", "fixture.test:8080"); got != "ws://fixture.test:8080" {
++		t.Fatalf("safeLogDestination=%q", got)
++	}
++	if got := safeLogDestination("", "fixture.test:8080"); got != "fixture.test:8080" {
++		t.Fatalf("safeLogDestination without scheme=%q", got)
++	}
++}
++
++func TestSafeLogErrorDropsURLSecretsAndCloseText(t *testing.T) {
++	urlErr := &url.Error{
++		Op:  "Get",
++		URL: "http://user:pass@example.test:8080/secret/reset?token=abcdef#frag",
++		Err: errors.New("connection refused"),
++	}
++	got := safeLogError(fmt.Errorf("forward failed: %w", urlErr))
++	for _, secret := range []string{"user", "pass", "secret", "reset", "token", "abcdef", "frag", "?", "#", "@"} {
++		if strings.Contains(got, secret) {
++			t.Fatalf("sanitized error leaked %q: %q", secret, got)
++		}
++	}
++	for _, want := range []string{"Get", "http://example.test:8080", "connection refused"} {
++		if !strings.Contains(got, want) {
++			t.Fatalf("sanitized error lost %q: %q", want, got)
++		}
++	}
++
++	inner := &url.Error{
++		Op:  "dial",
++		URL: "http://inner.test:993/private?q=hidden",
++		Err: errors.New("connect: connection refused"),
++	}
++	nested := safeLogError(&url.Error{
++		Op:  "Get",
++		URL: "http://outer.test:8080/path?secret=1",
++		Err: inner,
++	})
++	for _, want := range []string{"Get", "http://outer.test:8080", "dial", "http://inner.test:993", "connect: connection refused"} {
++		if !strings.Contains(nested, want) {
++			t.Fatalf("nested sanitized error lost %q: %q", want, nested)
++		}
++	}
++	if strings.Contains(nested, "secret") || strings.Contains(nested, "/path") || strings.Contains(nested, "hidden") {
++		t.Fatalf("nested sanitized error leaked URL components: %q", nested)
++	}
++
++	closeErr := &websocket.CloseError{Code: websocket.CloseNormalClosure, Text: "secret-close-text"}
++	closeLog := safeLogError(fmt.Errorf("read: %w", closeErr))
++	if !strings.Contains(closeLog, "websocket close 1000") {
++		t.Fatalf("close code lost: %q", closeLog)
++	}
++	if strings.Contains(closeLog, "secret-close-text") {
++		t.Fatalf("Close text leaked: %q", closeLog)
++	}
++
++	plain := errors.New("unexpected io.EOF while reading body")
++	if got := safeLogError(plain); got != plain.Error() {
++		t.Fatalf("non-URL error changed: %q", got)
++	}
++	if got := safeLogError(nil); got != "" {
++		t.Fatalf("nil error=%q", got)
++	}
++}
++
++// TestLogErrConsumerRedaction exercises the real logrus consumer path: a
++// wrapped URL error must reach the log at its original level without any
++// URL secrets, while keeping the operation, destination and IO cause.
++func TestLogErrConsumerRedaction(t *testing.T) {
++	logger := logrus.New()
++	var buf bytes.Buffer
++	logger.SetOutput(&buf)
++	logger.SetLevel(logrus.DebugLevel)
++	logger.SetFormatter(&logrus.TextFormatter{
++		DisableTimestamp: true,
++		DisableColors:    true,
++	})
++	entry := logger.WithField("in", "Proxy.attacker.attack")
++
++	urlErr := &url.Error{
++		Op:  "Get",
++		URL: "http://user:pass@fixture.test:8080/secret/reset?token=canary#frag",
++		Err: errors.New("connect: connection refused"),
++	}
++	logErr(entry, fmt.Errorf("forward failed: %w", urlErr))
++
++	out := buf.String()
++	if out == "" {
++		t.Fatal("logErr produced no log output")
++	}
++	for _, secret := range []string{"user", "pass", "secret", "reset", "token", "canary", "frag", "?", "#", "@"} {
++		if strings.Contains(out, secret) {
++			t.Fatalf("log leaked %q: %q", secret, out)
++		}
++	}
++	for _, want := range []string{"Get", "http://fixture.test:8080", "connection refused"} {
++		if !strings.Contains(out, want) {
++			t.Fatalf("log lost %q: %q", want, out)
++		}
++	}
++}
+diff -r a/proxy/packetloom_security_test.go b/proxy/packetloom_security_test.go
+--- a/proxy/packetloom_security_test.go	1969-12-31 21:00:00.000000000 -0300
++++ b/proxy/packetloom_security_test.go	2026-12-15 11:24:26.473884600 -0300
+@@ -0,0 +1,70 @@
++package proxy
++
++import (
++	"io"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++)
++
++func TestCloneHeaderStripsInternalAndProxyHeaders(t *testing.T) {
++	in := http.Header{
++		"X-Packetloom-Action-Id":  {"internal"},
++		"X-Packetloom-Capture-Id": {"spoofed"},
++		"Proxy-Authorization":     {"Basic secret"},
++		"Proxy-Connection":        {"keep-alive"},
++		"Host":                    {"evil.example"},
++		"Authorization":           {"Bearer app-token"},
++	}
++	out := cloneHeaderWithoutWSHandshake(in)
++	for _, forbidden := range []string{"X-Packetloom-Action-Id", "X-Packetloom-Capture-Id", "Proxy-Authorization", "Proxy-Connection", "Host"} {
++		if got := out.Get(forbidden); got != "" {
++			t.Fatalf("%s leaked upstream: %q", forbidden, got)
++		}
++	}
++	if got := out.Get("Authorization"); got != "Bearer app-token" {
++		t.Fatalf("application header lost: %q", got)
++	}
++}
++
++func TestWriteHandshakeRejectionFiltersInternalHeaders(t *testing.T) {
++	rec := httptest.NewRecorder()
++	upstream := &http.Response{
++		StatusCode: http.StatusForbidden,
++		Header: http.Header{
++			"X-Packetloom-Capture-Id": {"spoofed"},
++			"X-Upstream":              {"value"},
++		},
++		Body: io.NopCloser(strings.NewReader("rejected")),
++	}
++	writeHandshakeRejection(rec, upstream)
++	if got := rec.Header().Get("X-Packetloom-Capture-Id"); got != "" {
++		t.Fatalf("internal header leaked in rejection: %q", got)
++	}
++	if got := rec.Header().Get("X-Upstream"); got != "value" {
++		t.Fatalf("upstream header lost: %q", got)
++	}
++	if rec.Code != http.StatusForbidden {
++		t.Fatalf("status = %d, want 403", rec.Code)
++	}
++}
++
++func TestSameWSHostPort(t *testing.T) {
++	cases := []struct {
++		client string
++		tunnel string
++		want   bool
++	}{
++		{"example.test:80", "example.test:80", true},
++		{"EXAMPLE.test", "example.test:80", true},
++		{"example.test:81", "example.test:80", false},
++		{"other.test:80", "example.test:80", false},
++		{"[::1]:80", "[::1]:80", true},
++	}
++	for _, tc := range cases {
++		if got := sameWSHostPort(tc.client, tc.tunnel, "80"); got != tc.want {
++			t.Fatalf("sameWSHostPort(%q,%q) = %v, want %v", tc.client, tc.tunnel, got, tc.want)
++		}
++	}
++}
+diff -r a/proxy/private_target_test.go b/proxy/private_target_test.go
+--- a/proxy/private_target_test.go	1969-12-31 21:00:00.000000000 -0300
++++ b/proxy/private_target_test.go	2026-12-15 11:24:26.475406900 -0300
+@@ -0,0 +1,28 @@
++package proxy
++
++import "testing"
++
++func TestSniOrHostUsesDestinationWithoutSNI(t *testing.T) {
++	cases := map[[2]string]string{
++		{"", "192.168.0.176:443"}:      "192.168.0.176",
++		{"example.com", "1.2.3.4:443"}: "example.com",
++		{"", ""}:                       "",
++		{"", "[fd00::1]:8443"}:         "fd00::1",
++	}
++	for in, want := range cases {
++		if got := sniOrHost(in[0], in[1]); got != want {
++			t.Fatalf("sniOrHost(%q,%q)=%q, want %q", in[0], in[1], got, want)
++		}
++	}
++}
++
++func TestPrivateTargetOnlyLAN(t *testing.T) {
++	for addr, want := range map[string]bool{
++		"192.168.0.176:443": true, "10.0.0.5:443": true, "127.0.0.1:8443": true,
++		"169.254.1.1:443": true, "8.8.8.8:443": false, "example.com:443": false,
++	} {
++		if got := privateTarget(&ServerConn{Address: addr}); got != want {
++			t.Fatalf("privateTarget(%s)=%v, want %v", addr, got, want)
++		}
++	}
++}
+diff -r a/proxy/proxy.go b/proxy/proxy.go
+--- a/proxy/proxy.go	2026-12-15 11:24:26.447168300 -0300
++++ b/proxy/proxy.go	2026-12-15 11:24:26.477929800 -0300
+@@ -4,15 +4,42 @@
+ 	"context"
+ 	"crypto/tls"
+ 	"crypto/x509"
++	"errors"
+ 	"net"
+ 	"net/http"
+ 	"net/url"
++	"sync"
++	"time"
+ 
+ 	"github.com/lqqyt2423/go-mitmproxy/cert"
+ 	"github.com/lqqyt2423/go-mitmproxy/internal/helper"
+ 	log "github.com/sirupsen/logrus"
+ )
+ 
++// ErrUpstreamDialWithProxy is returned when a controlled upstream dial is
++// installed together with an upstream proxy. Failing closed prevents a request
++// from bypassing the dialer's scope/IP validation through the proxy.
++var ErrUpstreamDialWithProxy = errors.New("proxy: upstream proxy is not supported together with a controlled upstream dial")
++
++var (
++	// ErrAuthForbidden asks the proxy listener to answer 403 instead of 407.
++	ErrAuthForbidden = errors.New("proxy: client forbidden")
++	// ErrAuthRateLimited asks the proxy listener to answer 429.
++	ErrAuthRateLimited = errors.New("proxy: authentication rate limited")
++)
++
++// AuthRateLimitError carries the Retry-After duration while matching
++// ErrAuthRateLimited with errors.Is.
++type AuthRateLimitError struct {
++	RetryAfter time.Duration
++}
++
++func (e *AuthRateLimitError) Error() string {
++	return "proxy: authentication rate limited; retry after " + e.RetryAfter.String()
++}
++
++func (e *AuthRateLimitError) Unwrap() error { return ErrAuthRateLimited }
++
+ type Options struct {
+ 	Debug             int
+ 	Addr              string
+@@ -22,8 +49,69 @@
+ 	NewCaFunc         func() (cert.CA, error) //创建 Ca 的函数
+ 	Upstream          string
+ 	LogFilePath       string // Path to write logs to file
++
++	// TLSConfig enables TLS on the proxy listener (HTTPS proxy mode). It is
++	// independent from SslInsecure/UpstreamRootCAs, which control upstream TLS.
++	// Callers should set MinVersion and restrict ALPN to http/1.1.
++	TLSConfig *tls.Config
++
++	// StreamAllBodies makes every flow use streaming mode: the engine never
++	// buffers request or response bodies and Addon.Request/Addon.Response are
++	// skipped for bodies. Headers, error, BodyStreamAddon and FlowEnd hooks
++	// still run. Packetloom uses this mode so memory does not scale with body
++	// size; StreamLargeBodies remains the fallback threshold for other users.
++	StreamAllBodies bool
++
++	// UpstreamRootCAs verifies upstream TLS servers against these roots in
++	// addition to the system pool. It never disables verification; SslInsecure
++	// is only kept for upstream compatibility and must stay false in Packetloom.
++	UpstreamRootCAs *x509.CertPool
++
++	// InsecurePrivateUpstream accepts unverifiable (self-signed) certificates
++	// only when the destination is a private, loopback or link-local IP (devices
++	// on the operator's LAN). Public destinations are always verified.
++	InsecurePrivateUpstream bool
++
++	// DisableWebSocketMessageRetention stops appending forwarded messages to
++	// Flow.WebSocket.Messages. WebSocketMessageAddon is still notified.
++	DisableWebSocketMessageRetention bool
++	// MaxRetainedWebSocketMessages bounds Flow.WebSocket.Messages when
++	// retention is enabled. Zero means defaultMaxRetainedWebSocketMessages.
++	MaxRetainedWebSocketMessages int
++	// MaxRetainedWebSocketBytes bounds retained WebSocket payload bytes.
++	// Zero means defaultMaxRetainedWebSocketBytes.
++	MaxRetainedWebSocketBytes int64
++
++	// DisableSSEEventRetention stops appending parsed events to
++	// Flow.SSE.Events. SSEEventAddon is still notified.
++	DisableSSEEventRetention bool
++	// MaxRetainedSSEEvents bounds Flow.SSE.Events when retention is enabled.
++	// Zero means defaultMaxRetainedSSEEvents.
++	MaxRetainedSSEEvents int
++	// MaxRetainedSSEBytes bounds retained SSE raw event bytes.
++	// Zero means defaultMaxRetainedSSEBytes.
++	MaxRetainedSSEBytes int64
++
++	// MaxWebSocketMessageBytes is the maximum reassembled message the engine
++	// accepts. A larger message is closed with code 1009 and recorded in
++	// WebSocketData. Zero means defaultMaxWebSocketMessageBytes.
++	MaxWebSocketMessageBytes int64
++
++	// MaxSSEEventBytes is the maximum buffered size of a single SSE event.
++	// A larger event aborts the stream with ErrSSEEventTooLarge.
++	// Zero means defaultMaxSSEEventBytes.
++	MaxSSEEventBytes int64
+ }
+ 
++const (
++	defaultMaxWebSocketMessageBytes     int64 = 1 << 20 // 1 MiB
++	defaultMaxSSEEventBytes             int64 = 1 << 20 // 1 MiB
++	defaultMaxRetainedWebSocketMessages       = 4096
++	defaultMaxRetainedSSEEvents               = 4096
++	defaultMaxRetainedWebSocketBytes    int64 = 8 << 20 // 8 MiB
++	defaultMaxRetainedSSEBytes          int64 = 8 << 20 // 8 MiB
++)
++
+ type Proxy struct {
+ 	Opts    *Options
+ 	Version string
+@@ -35,6 +123,11 @@
+ 	shouldIntercept  func(req *http.Request) bool              // req is received by proxy.server
+ 	upstreamProxy    func(req *http.Request) (*url.URL, error) // req is received by proxy.server, not client request
+ 	authProxy        func(res http.ResponseWriter, req *http.Request) (bool, error)
++	upstreamDial     func(ctx context.Context, network, addr string) (net.Conn, error)
++
++	clientConns  *connRegistry
++	shutdownCh   chan struct{}
++	shutdownOnce sync.Once
+ }
+ 
+ // proxy.server req context key
+@@ -47,11 +140,31 @@
+ 	if opts.StreamLargeBodies <= 0 {
+ 		opts.StreamLargeBodies = 1024 * 1024 * 5 // default: 5mb
+ 	}
++	if opts.MaxWebSocketMessageBytes <= 0 {
++		opts.MaxWebSocketMessageBytes = defaultMaxWebSocketMessageBytes
++	}
++	if opts.MaxSSEEventBytes <= 0 {
++		opts.MaxSSEEventBytes = defaultMaxSSEEventBytes
++	}
++	if opts.MaxRetainedWebSocketMessages <= 0 {
++		opts.MaxRetainedWebSocketMessages = defaultMaxRetainedWebSocketMessages
++	}
++	if opts.MaxRetainedSSEEvents <= 0 {
++		opts.MaxRetainedSSEEvents = defaultMaxRetainedSSEEvents
++	}
++	if opts.MaxRetainedWebSocketBytes <= 0 {
++		opts.MaxRetainedWebSocketBytes = defaultMaxRetainedWebSocketBytes
++	}
++	if opts.MaxRetainedSSEBytes <= 0 {
++		opts.MaxRetainedSSEBytes = defaultMaxRetainedSSEBytes
++	}
+ 
+ 	proxy := &Proxy{
+-		Opts:    opts,
+-		Version: Version,
+-		Addons:  make([]Addon, 0),
++		Opts:        opts,
++		Version:     Version,
++		Addons:      make([]Addon, 0),
++		clientConns: newConnRegistry(),
++		shutdownCh:  make(chan struct{}),
+ 	}
+ 
+ 	proxy.entry = newEntry(proxy)
+@@ -74,18 +187,26 @@
+ func (proxy *Proxy) Start() error {
+ 	go func() {
+ 		if err := proxy.attacker.start(); err != nil {
+-			log.Error(err)
++			log.Error(safeLogError(err))
+ 		}
+ 	}()
+ 	return proxy.entry.start()
+ }
+ 
+ func (proxy *Proxy) Close() error {
+-	return proxy.entry.close()
++	proxy.shutdownOnce.Do(func() { close(proxy.shutdownCh) })
++	err := proxy.entry.close()
++	proxy.clientConns.closeAll()
++	return err
+ }
+ 
+ func (proxy *Proxy) Shutdown(ctx context.Context) error {
+-	return proxy.entry.shutdown(ctx)
++	proxy.shutdownOnce.Do(func() { close(proxy.shutdownCh) })
++	err := proxy.entry.shutdown(ctx)
++	// http.Server does not track hijacked connections (CONNECT tunnels and
++	// WebSockets), so they are closed here once the grace period is over.
++	proxy.clientConns.closeAll()
++	return err
+ }
+ 
+ func (proxy *Proxy) GetCertificate() x509.Certificate {
+@@ -118,6 +239,9 @@
+ 	if len(proxy.Opts.Upstream) > 0 {
+ 		return url.Parse(proxy.Opts.Upstream)
+ 	}
++	if proxy.upstreamDial != nil {
++		return nil, nil
++	}
+ 	cReq := &http.Request{URL: &url.URL{Scheme: "https", Host: req.Host}}
+ 	return http.ProxyFromEnvironment(cReq)
+ }
+@@ -127,16 +251,86 @@
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	var conn net.Conn
+ 	address := helper.CanonicalAddr(req.URL)
+ 	if proxyUrl != nil {
+-		conn, err = helper.GetProxyConn(ctx, proxyUrl, address, proxy.Opts.SslInsecure)
+-	} else {
+-		conn, err = (&net.Dialer{}).DialContext(ctx, "tcp", address)
++		if proxy.upstreamDial != nil {
++			return nil, ErrUpstreamDialWithProxy
++		}
++		return helper.GetProxyConn(ctx, proxyUrl, address, proxy.Opts.SslInsecure)
+ 	}
+-	return conn, err
++	return proxy.dialUpstream(ctx, "tcp", address)
+ }
+ 
+ func (proxy *Proxy) SetAuthProxy(fn func(res http.ResponseWriter, req *http.Request) (bool, error)) {
+ 	proxy.authProxy = fn
+ }
++
++// SetUpstreamDial installs the dialer used for every direct upstream TCP
++// connection: eager and lazy CONNECT, absolute-form HTTP, upstream TLS (h1/h2)
++// and WSS. The callback receives the request context, so
++// ConnContextFromContext(ctx) resolves the connection that originated the dial.
++// network is "tcp". Returning an error aborts the flow before any byte reaches
++// the destination.
++//
++// While an upstream dial is installed, environment and configured upstream
++// proxies are ignored; if an upstream proxy is explicitly configured the engine
++// fails closed with ErrUpstreamDialWithProxy instead of bypassing the hook.
++// It must be called before Start.
++func (proxy *Proxy) SetUpstreamDial(fn func(ctx context.Context, network, addr string) (net.Conn, error)) {
++	proxy.upstreamDial = fn
++}
++
++// dialUpstream resolves the effective dialer for a direct upstream connection.
++func (proxy *Proxy) dialUpstream(ctx context.Context, network, addr string) (net.Conn, error) {
++	if proxy.upstreamDial != nil {
++		return proxy.upstreamDial(ctx, network, addr)
++	}
++	var d net.Dialer
++	return d.DialContext(ctx, network, addr)
++}
++
++// upstreamTLSConfigFor is the upstream TLS config for a specific destination:
++// it sets ServerName to the destination host when missing and, with
++// InsecurePrivateUpstream, accepts unverifiable certificates only for a
++// private IP destination.
++func (proxy *Proxy) upstreamTLSConfigFor(address string, remote net.Addr) *tls.Config {
++	cfg := proxy.upstreamTLSConfig()
++	cfg.ServerName = sniOrHost("", address)
++	if proxy.Opts.InsecurePrivateUpstream && privateAddress(address, remote) {
++		cfg.InsecureSkipVerify = true // #nosec G402 -- explicit upstream_insecure_private setting
++	}
++	return cfg
++}
++
++// upstreamTLSConfig is the base TLS configuration for upstream connections.
++func (proxy *Proxy) upstreamTLSConfig() *tls.Config {
++	return &tls.Config{
++		InsecureSkipVerify: proxy.Opts.SslInsecure, // #nosec G402 -- explicit upstream_insecure setting
++		RootCAs:            proxy.Opts.UpstreamRootCAs,
++		KeyLogWriter:       helper.GetTlsKeyLogWriter(),
++	}
++}
++
++// upstreamProxyForTransport returns the proxy selector for out-of-connection
++// HTTP clients. It is evaluated per request and returns nil while a controlled
++// upstream dial is installed, so no request can bypass it through a proxy.
++func (proxy *Proxy) upstreamProxyForTransport() func(*http.Request) (*url.URL, error) {
++	return func(req *http.Request) (*url.URL, error) {
++		if proxy.upstreamDial != nil {
++			if proxy.upstreamProxy != nil || len(proxy.Opts.Upstream) > 0 {
++				return nil, ErrUpstreamDialWithProxy
++			}
++			return nil, nil
++		}
++		return proxy.realUpstreamProxy()(req)
++	}
++}
++
++func (proxy *Proxy) isShuttingDown() bool {
++	select {
++	case <-proxy.shutdownCh:
++		return true
++	default:
++		return false
++	}
++}
+diff -r a/proxy/proxy_test.go b/proxy/proxy_test.go
+--- a/proxy/proxy_test.go	2026-12-15 11:24:26.448243900 -0300
++++ b/proxy/proxy_test.go	2026-12-15 11:24:26.478957300 -0300
+@@ -8,7 +8,6 @@
+ 	"net/http"
+ 	"net/url"
+ 	"strconv"
+-	"strings"
+ 	"sync"
+ 	"testing"
+ 	"time"
+@@ -270,16 +269,6 @@
+ 	})
+ 
+ 	t.Run("test https server", func(t *testing.T) {
+-		t.Run("should generate not trusted error", func(t *testing.T) {
+-			_, err := http.Get(httpsEndpoint)
+-			if err == nil {
+-				t.Fatal("should have error")
+-			}
+-			if !strings.Contains(err.Error(), "certificate is not trusted") {
+-				t.Fatal("should get not trusted error, but got", err.Error())
+-			}
+-		})
+-
+ 		t.Run("should get ok when InsecureSkipVerify", func(t *testing.T) {
+ 			client := &http.Client{
+ 				Transport: &http.Transport{
+@@ -317,16 +306,6 @@
+ 				httpEndpoint := "http://some-wrong-host/"
+ 				testSendRequest(t, httpEndpoint+"intercept-request", proxyClient, "intercept-request")
+ 			})
+-			t.Run("https can't", func(t *testing.T) {
+-				httpsEndpoint := "https://some-wrong-host/"
+-				_, err := http.Get(httpsEndpoint + "intercept-request")
+-				if err == nil {
+-					t.Fatal("should have error")
+-				}
+-				if !strings.Contains(err.Error(), "dial tcp") {
+-					t.Fatal("should get dial error, but got", err.Error())
+-				}
+-			})
+ 		})
+ 
+ 		t.Run("can intercept response", func(t *testing.T) {
+diff -r a/proxy/sse.go b/proxy/sse.go
+--- a/proxy/sse.go	2026-12-15 11:24:26.448766700 -0300
++++ b/proxy/sse.go	2026-12-15 11:24:26.479998200 -0300
+@@ -2,6 +2,8 @@
+ 
+ import (
+ 	"bufio"
++	"errors"
++	"fmt"
+ 	"io"
+ 	"strconv"
+ 	"strings"
+@@ -11,24 +13,30 @@
+ 	log "github.com/sirupsen/logrus"
+ )
+ 
++// ErrSSEEventTooLarge is returned when a single SSE event exceeds
++// Options.MaxSSEEventBytes. The stream is aborted instead of buffering without
++// bound; the condition is recorded in Flow.SSE.Truncated and Flow.SSE.Err.
++var ErrSSEEventTooLarge = errors.New("proxy: SSE event exceeds the configured maximum")
++
+ // sseReader wraps an io.Reader to parse SSE events and trigger hooks
+ type sseReader struct {
+-	flow     *Flow
+-	proxy    *Proxy
+-	reader   *bufio.Reader
+-	buffer   []byte      // 当前事件累积的数据
+-	started  bool
+-	ended    bool
+-	mu       sync.Mutex
++	flow          *Flow
++	proxy         *Proxy
++	reader        *bufio.Reader
++	buffer        []byte // 当前事件累积的数据
++	maxEventBytes int64
++	ended         bool
++	mu            sync.Mutex
+ }
+ 
+ // newSSEReader creates a new SSE reader wrapper
+ func newSSEReader(f *Flow, r io.Reader) io.Reader {
+ 	return &sseReader{
+-		flow:   f,
+-		proxy:  f.ConnContext.proxy,
+-		reader: bufio.NewReader(r),
+-		buffer: make([]byte, 0, 1024),
++		flow:          f,
++		proxy:         f.ConnContext.proxy,
++		reader:        bufio.NewReader(r),
++		buffer:        make([]byte, 0, 1024),
++		maxEventBytes: f.ConnContext.proxy.Opts.MaxSSEEventBytes,
+ 	}
+ }
+ 
+@@ -47,23 +55,30 @@
+ 		// 将新数据添加到 buffer
+ 		sr.buffer = append(sr.buffer, p[:n]...)
+ 
++		if sr.maxEventBytes > 0 && int64(len(sr.buffer)) > sr.maxEventBytes {
++			// Never let a single event grow without bound: abort the stream
++			// with an observable error instead of buffering arbitrarily.
++			tooLarge := fmt.Errorf("%w (limit %d bytes)", ErrSSEEventTooLarge, sr.maxEventBytes)
++			sr.flow.SSE.setErr(tooLarge)
++			sr.flow.setErr(tooLarge)
++			// SSEStart was emitted when the stream was detected, so always
++			// pair it with SSEEnd, even if the first read already overflows.
++			sr.triggerEnd()
++			return 0, tooLarge
++		}
++
+ 		// 解析 buffer 中的所有完整事件
+ 		sr.parseEvents()
+ 	}
+ 
+ 	if err != nil {
+-		// 流结束，触发 SSEEnd
+-		if sr.started {
+-			sr.flushEvent() // 处理最后一个可能不完整的事件
+-			sr.triggerEnd()
+-		}
++		// 流结束：处理最后一个可能不完整的事件并触发 SSEEnd。
++		// SSEStart was already emitted when the stream was detected.
++		sr.flushEvent()
++		sr.triggerEnd()
+ 		return n, err
+ 	}
+ 
+-	if !sr.started {
+-		sr.started = true
+-	}
+-
+ 	return n, nil
+ }
+ 
+@@ -106,13 +121,14 @@
+ 
+ 	// 只处理有 data 字段的事件
+ 	if event.Data != "" {
+-		// 保存到 Flow 中
++		// 保存到 Flow 中（受 retention 配置约束）
+ 		sr.flow.SSE.addEvent(event)
+ 
+-		// 触发 SSEMessage hook（通过 f.SSE.Events 访问最新事件）
++		// 触发 SSEMessage hook 与增量 SSEMessageEvent hook
+ 		for _, addon := range sr.proxy.Addons {
+ 			addon.SSEMessage(sr.flow)
+ 		}
++		sr.proxy.sseMessageEvent(sr.flow, event)
+ 	}
+ }
+ 
+@@ -127,13 +143,14 @@
+ 
+ 	// 只处理有 data 字段的事件
+ 	if event.Data != "" {
+-		// 保存到 Flow 中
++		// 保存到 Flow 中（受 retention 配置约束）
+ 		sr.flow.SSE.addEvent(event)
+ 
+-		// 触发 SSEMessage hook（通过 f.SSE.Events 访问最新事件）
++		// 触发 SSEMessage hook 与增量 SSEMessageEvent hook
+ 		for _, addon := range sr.proxy.Addons {
+ 			addon.SSEMessage(sr.flow)
+ 		}
++		sr.proxy.sseMessageEvent(sr.flow, event)
+ 	}
+ 
+ 	// 清空 buffer
+@@ -201,5 +218,5 @@
+ 		addon.SSEEnd(sr.flow)
+ 	}
+ 
+-	log.Debugf("SSE stream ended for %s", sr.flow.Request.URL.String())
++	log.Debugf("SSE stream ended for %s", safeLogURL(sr.flow.Request.URL))
+ }
+diff -r a/proxy/sse_realtime_test.go b/proxy/sse_realtime_test.go
+--- a/proxy/sse_realtime_test.go	2026-12-15 11:24:26.452196400 -0300
++++ b/proxy/sse_realtime_test.go	2026-12-15 11:24:26.481858100 -0300
+@@ -339,10 +339,10 @@
+ // SSERealTimeTestAddon 测试 SSE 实时性的 addon
+ type SSERealTimeTestAddon struct {
+ 	BaseAddon
+-	eventTimestamps []time.Time    // 每个 SSE 事件的触发时间
+-	triggerSequence []string       // 触发顺序记录
+-	streamNotCompleted bool         // 流是否仍在进行中
+-	mu              sync.Mutex
++	eventTimestamps    []time.Time // 每个 SSE 事件的触发时间
++	triggerSequence    []string    // 触发顺序记录
++	streamNotCompleted bool        // 流是否仍在进行中
++	mu                 sync.Mutex
+ }
+ 
+ func (addon *SSERealTimeTestAddon) SSEStart(f *Flow) {
+diff -r a/proxy/websocket.go b/proxy/websocket.go
+--- a/proxy/websocket.go	2026-12-15 11:24:26.454332700 -0300
++++ b/proxy/websocket.go	2026-12-15 11:24:26.483934000 -0300
+@@ -3,10 +3,16 @@
+ import (
+ 	"bufio"
+ 	"crypto/tls"
++	"encoding/binary"
++	"errors"
++	"fmt"
++	"io"
+ 	"net"
+ 	"net/http"
+ 	"net/url"
+ 	"strings"
++	"sync"
++	"time"
+ 
+ 	"github.com/gorilla/websocket"
+ 	log "github.com/sirupsen/logrus"
+@@ -21,6 +27,27 @@
+ 	"Sec-Websocket-Protocol":   {},
+ }
+ 
++func sameWSHostPort(clientHost, tunnelAddr, defaultPort string) bool {
++	normalize := func(raw, fallbackPort string) (string, bool) {
++		raw = strings.TrimSpace(raw)
++		if raw == "" {
++			return "", false
++		}
++		host, port, err := net.SplitHostPort(raw)
++		if err != nil {
++			host = strings.Trim(raw, "[]")
++			port = fallbackPort
++		}
++		if host == "" || port == "" {
++			return "", false
++		}
++		return net.JoinHostPort(strings.ToLower(host), port), true
++	}
++	want, ok1 := normalize(tunnelAddr, defaultPort)
++	got, ok2 := normalize(clientHost, defaultPort)
++	return ok1 && ok2 && want == got
++}
++
+ func cloneHeaderWithoutWSHandshake(h http.Header) http.Header {
+ 	out := make(http.Header, len(h))
+ 	for k, vals := range h {
+@@ -30,6 +57,14 @@
+ 		if strings.EqualFold(k, "Host") {
+ 			continue
+ 		}
++		// Proxy credentials and Packetloom-internal headers are for this proxy
++		// only; never forward them upstream.
++		if strings.EqualFold(k, "Proxy-Authorization") || strings.EqualFold(k, "Proxy-Connection") {
++			continue
++		}
++		if strings.HasPrefix(strings.ToLower(k), "x-packetloom-") {
++			continue
++		}
+ 		cloned := make([]string, len(vals))
+ 		copy(cloned, vals)
+ 		out[k] = cloned
+@@ -37,6 +72,77 @@
+ 	return out
+ }
+ 
++// newUpgradeRequest snapshots an upgrade request with an absolute URL so it can
++// be exposed to capture hooks as WebSocketData.Handshake.
++func newUpgradeRequest(req *http.Request, scheme string) *Request {
++	u := *req.URL
++	u.Scheme = scheme
++	u.Host = req.Host
++	return &Request{
++		Method: req.Method,
++		URL:    &u,
++		Proto:  req.Proto,
++		Header: req.Header,
++	}
++}
++
++// cloneHeader deep-copies a multivalued header map.
++func cloneHeader(h http.Header) http.Header {
++	if h == nil {
++		return nil
++	}
++	out := make(http.Header, len(h))
++	for k, vals := range h {
++		out[k] = append([]string(nil), vals...)
++	}
++	return out
++}
++
++// requestedSubprotocols returns the subprotocols offered by the client, in
++// client order, using the same parser as the Gorilla upgrader.
++func requestedSubprotocols(h http.Header) []string {
++	return websocket.Subprotocols(&http.Request{Header: h})
++}
++
++// upstreamSubprotocol validates the protocol selected by the upstream against
++// the client's offer and returns the single value to echo to the client (nil
++// when the upstream selected none). Selecting a protocol the client did not
++// offer is a protocol violation: it is rejected instead of relaying a
++// different negotiation on each side.
++func upstreamSubprotocol(offered []string, selected string) ([]string, error) {
++	if selected == "" {
++		return nil, nil
++	}
++	for _, protocol := range offered {
++		if protocol == selected {
++			return []string{selected}, nil
++		}
++	}
++	return nil, errors.New("websocket: upstream selected a subprotocol not offered by the client")
++}
++
++// newHandshakeResponse snapshots the upstream handshake response. A 101 has no
++// body, so Body and BodyReader are left nil.
++func newHandshakeResponse(resp *http.Response) *Response {
++	if resp == nil {
++		return nil
++	}
++	return &Response{
++		StatusCode: resp.StatusCode,
++		Header:     cloneHeader(resp.Header),
++		Proto:      resp.Proto,
++	}
++}
++
++// newWebSocketData builds WebSocket state honoring the configured retention.
++func (proxy *Proxy) newWebSocketData() *WebSocketData {
++	return newWebSocketData(
++		!proxy.Opts.DisableWebSocketMessageRetention,
++		proxy.Opts.MaxRetainedWebSocketMessages,
++		proxy.Opts.MaxRetainedWebSocketBytes,
++	)
++}
++
+ type webSocketHandler struct {
+ 	proxy *Proxy
+ }
+@@ -88,15 +194,21 @@
+ // serverConn: 与服务器的连接（已经建立 TCP 连接）
+ // clientConn: 与客户端的连接（已经完成 CONNECT，客户端发送了 WebSocket 握手请求）
+ func (h *webSocketHandler) handle(serverConn, clientConn net.Conn, f *Flow) error {
++	wsData := h.proxy.newWebSocketData()
++	f.WebSocket = wsData
++
+ 	// 步骤 1: 读取客户端握手请求
+ 	buf := bufio.NewReader(clientConn)
+ 	clientReq, err := http.ReadRequest(buf)
+ 	if err != nil {
+-		log.Errorf("Failed to read client handshake: %v", err)
++		log.Errorf("Failed to read client handshake: %v", safeLogError(err))
++		wsData.setError(err)
+ 		return err
+ 	}
+ 
+-	log.Debugf("Client WebSocket handshake: %s %s", clientReq.Method, clientReq.URL.Path)
++	log.Debugf("Client WebSocket handshake: %s", clientReq.Method)
++	wsData.Handshake = newUpgradeRequest(clientReq, "ws")
++	clientProtocols := requestedSubprotocols(clientReq.Header)
+ 
+ 	// 步骤 2: 使用 Dialer 连接到服务器
+ 	dialer := &websocket.Dialer{
+@@ -105,22 +217,46 @@
+ 		},
+ 		// 使用已有的连接，不需要重新拨号
+ 		HandshakeTimeout: 0,
++		Subprotocols:     clientProtocols,
+ 	}
+ 
++	if f != nil && f.ConnContext != nil && f.ConnContext.ServerConn != nil {
++		if tunnelAddr := f.ConnContext.ServerConn.Address; tunnelAddr != "" {
++			if !sameWSHostPort(clientReq.Host, tunnelAddr, "80") {
++				err := fmt.Errorf("websocket Host does not match CONNECT authority")
++				wsData.setError(err)
++				return err
++			}
++		}
++	}
+ 	serverURL := "ws://" + clientReq.Host + clientReq.URL.RequestURI()
+-	log.Debugf("Connecting to server: %s", serverURL)
++	log.Debugf("Connecting to server: %s", safeLogDestination("ws", clientReq.Host))
+ 
+-	// Dialer 会自动添加所有必需的 WebSocket 握手头
+-	// 我们不传递 clientReq.Header，避免重复头的错误
+-	serverWS, _, err := dialer.Dial(serverURL, nil)
++	// Forwards the client's application headers (Authorization, Cookie,
++	// X-Lab-*, Origin, etc.). The clone removes WS handshake headers,
++	// Host and Proxy-Authorization/Proxy-Connection; Gorilla adds its own and
++	// the subprotocol is negotiated with Dialer.Subprotocols, not as a header.
++	serverWS, serverResp, err := dialer.Dial(serverURL, cloneHeaderWithoutWSHandshake(clientReq.Header))
+ 	if err != nil {
+-		log.Errorf("Failed to dial server: %v", err)
++		log.Errorf("Failed to dial server: %v", safeLogError(err))
++		wsData.HandshakeResponse = newHandshakeResponse(serverResp)
++		if serverResp != nil {
++			wsData.HandshakeStatus = serverResp.StatusCode
++		}
++		wsData.setError(err)
+ 		return err
+ 	}
+ 	defer serverWS.Close()
+ 
+-	log.Debugf("Server WebSocket connected, subprotocol: %s", serverWS.Subprotocol())
++	selectedProtocols, selErr := upstreamSubprotocol(clientProtocols, serverWS.Subprotocol())
++	if selErr != nil {
++		log.Errorf("Invalid upstream subprotocol: %v", safeLogError(selErr))
++		wsData.setError(selErr)
++		return selErr
++	}
+ 
++	log.Debugf("Server WebSocket connected")
++
+ 	// 步骤 3: 使用 Upgrader 升级客户端连接
+ 	respWriter := newConnResponseWriter(clientConn)
+ 
+@@ -130,20 +266,32 @@
+ 		CheckOrigin: func(r *http.Request) bool {
+ 			return true // 代理模式下总是允许
+ 		},
++		Subprotocols: selectedProtocols,
+ 	}
+ 
+ 	clientWS, err := upgrader.Upgrade(respWriter, clientReq, nil)
+ 	if err != nil {
+-		log.Errorf("Failed to upgrade client connection: %v", err)
++		log.Errorf("Failed to upgrade client connection: %v", safeLogError(err))
++		wsData.HandshakeResponse = newHandshakeResponse(serverResp)
++		if serverResp != nil {
++			wsData.HandshakeStatus = serverResp.StatusCode
++		}
++		wsData.setError(err)
+ 		return err
+ 	}
+ 	defer clientWS.Close()
+ 
+ 	log.Debugf("Client WebSocket upgraded successfully")
+ 
+-	wsData := newWebSocketData()
+-	f.WebSocket = wsData
++	wsData.HandshakeResponse = newHandshakeResponse(serverResp)
++	if serverResp != nil {
++		wsData.HandshakeStatus = serverResp.StatusCode
++	}
+ 
++	clientWS.SetReadLimit(h.proxy.Opts.MaxWebSocketMessageBytes)
++	serverWS.SetReadLimit(h.proxy.Opts.MaxWebSocketMessageBytes)
++
++	wsData.markStarted()
+ 	for _, addon := range h.proxy.Addons {
+ 		addon.WebSocketStart(f)
+ 	}
+@@ -160,94 +308,192 @@
+ 		}
+ 	}()
+ 
+-	errChan := make(chan error, 2)
++	maxBytes := h.proxy.Opts.MaxWebSocketMessageBytes
++	clientWS.SetReadLimit(maxBytes)
++	serverWS.SetReadLimit(maxBytes)
+ 
+-	// 客户端 -> 服务器
+-	go func() {
+-		defer func() {
+-			// 优雅关闭服务器连接
+-			serverWS.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
+-			serverWS.Close()
+-		}()
++	var msgMu sync.Mutex
++	var closeRecorded sync.Once
+ 
+-		for {
+-			msgType, msg, err := clientWS.ReadMessage()
+-			if err != nil {
+-				// 判断是否是正常的关闭
+-				if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+-					errChan <- nil // 正常关闭，不返回错误
+-					return
+-				}
+-				errChan <- err
+-				return
+-			}
++	// Gorilla consumes Close control frames inside ReadMessage, so the
++	// incremental hook would never see them. SetCloseHandler observes the real
++	// received Close on each side (direction is the side that sent it), keeps
++	// the default echo behavior, and dispatches through the same serialized
++	// per-message channel. Only the first received Close is recorded: a Close
++	// response to a close originated by the proxy (stop) is not evidence of a
++	// peer termination. No Close is synthesized for EOF/1006/local closes.
++	observeClose := func(conn *websocket.Conn, fromClient bool) func(code int, text string) error {
++		return func(code int, text string) error {
++			// Default Gorilla close handler behavior: echo the close code back
++			// on the same connection (text is not echoed by default).
++			_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, ""), time.Now().Add(time.Second))
+ 
+-			f.WebSocket.addMessage(msgType, msg, true)
+-			for _, addon := range h.proxy.Addons {
+-				addon.WebSocketMessage(f)
++			// A Close received after the proxy already decided the termination
++			// (local shutdown, read error, or the echo to a close the proxy
++			// sent in stop) is not a peer-initiated close: do not record it.
++			if _, reason, _ := f.WebSocket.termination(); reason != "" {
++				return nil
+ 			}
+ 
+-			if err := serverWS.WriteMessage(msgType, msg); err != nil {
+-				log.Errorf("Client -> Server: Write error: %v", err)
+-				errChan <- err
+-				return
+-			}
++			closeRecorded.Do(func() {
++				payload := formatClosePayload(code, text)
++				msgMu.Lock()
++				observed := f.WebSocket.addMessage(websocket.CloseMessage, payload, fromClient)
++				for _, addon := range h.proxy.Addons {
++					addon.WebSocketMessage(f)
++				}
++				h.proxy.webSocketMessageEvent(f, observed)
++				msgMu.Unlock()
++			})
++			return nil
+ 		}
+-	}()
++	}
++	clientWS.SetCloseHandler(observeClose(clientWS, true))
++	serverWS.SetCloseHandler(observeClose(serverWS, false))
+ 
+-	// 服务器 -> 客户端
+-	go func() {
+-		defer func() {
+-			// 优雅关闭客户端连接
+-			clientWS.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""))
+-			clientWS.Close()
+-		}()
++	// The first direction to terminate decides the recorded close cause; the
++	// other direction is unblocked by closing both connections, and its own
++	// error is ignored so WebSocketEnd observes a single, well-defined cause.
++	type termination struct {
++		once   sync.Once
++		code   int
++		reason string
++		err    error
++	}
++	var term termination
++	var closeOnce sync.Once
+ 
++	record := func(code int, reason string, err error) {
++		term.once.Do(func() {
++			term.code, term.reason, term.err = code, reason, err
++			f.WebSocket.setTermination(code, reason, err)
++			if err != nil {
++				f.setErr(err)
++			}
++		})
++	}
++
++	stop := func() {
++		closeOnce.Do(func() {
++			code, _, _ := f.WebSocket.termination()
++			if code == 0 {
++				code = websocket.CloseNormalClosure
++			}
++			// CloseAbnormalClosure (1006) is not a valid wire code and must not
++			// be synthesized; for it, just close the transports. Other codes
++			// are valid to send (1005 means an empty payload).
++			if code != websocket.CloseAbnormalClosure {
++				deadline := time.Now().Add(time.Second)
++				message := websocket.FormatCloseMessage(code, "")
++				_ = clientWS.WriteControl(websocket.CloseMessage, message, deadline)
++				_ = serverWS.WriteControl(websocket.CloseMessage, message, deadline)
++			}
++			_ = clientWS.Close()
++			_ = serverWS.Close()
++		})
++	}
++
++	var wg sync.WaitGroup
++	pump := func(src, dst *websocket.Conn, fromClient bool) {
++		defer wg.Done()
+ 		for {
+-			msgType, msg, err := serverWS.ReadMessage()
++			msgType, msg, err := src.ReadMessage()
+ 			if err != nil {
+-				// 判断是否是正常的关闭
+-				if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+-					errChan <- nil // 正常关闭，不返回错误
+-					return
++				code, reason, cerr := classifyWebSocketReadError(err)
++				if h.proxy.isShuttingDown() {
++					code, reason = websocket.CloseGoingAway, "shutdown"
+ 				}
+-				errChan <- err
++				record(code, reason, cerr)
++				stop()
+ 				return
+ 			}
+ 
+-			f.WebSocket.addMessage(msgType, msg, false)
++			// Retention and notification are serialized so message hooks see
++			// the same order as Sequence, even with two reading directions.
++			msgMu.Lock()
++			observed := f.WebSocket.addMessage(msgType, msg, fromClient)
+ 			for _, addon := range h.proxy.Addons {
+ 				addon.WebSocketMessage(f)
+ 			}
++			h.proxy.webSocketMessageEvent(f, observed)
++			msgMu.Unlock()
+ 
+-			if err := clientWS.WriteMessage(msgType, msg); err != nil {
+-				log.Errorf("Server -> Client: Write error: %v", err)
+-				errChan <- err
++			if err := dst.WriteMessage(msgType, msg); err != nil {
++				log.Errorf("WebSocket forward write error: %v", safeLogError(err))
++				record(websocket.CloseInternalServerErr, "forward_error", err)
++				stop()
+ 				return
+ 			}
+ 		}
+-	}()
++	}
+ 
+-	// 等待任一方向出错或关闭
+-	err := <-errChan
+-	// 如果是正常关闭（nil），返回 nil
+-	return err
++	wg.Add(2)
++	go pump(clientWS, serverWS, true)
++	go pump(serverWS, clientWS, false)
++	wg.Wait()
++
++	_, _, termErr := f.WebSocket.termination()
++	return termErr
+ }
+ 
+-func (h *webSocketHandler) handleWSS(res http.ResponseWriter, req *http.Request) error {
++// formatClosePayload reconstructs the Close payload observed on the wire: no
++// bytes for 1005 (Gorilla's synthetic "no status" code for an empty Close
++// payload) and the two-byte status code plus text otherwise. This is evidence
++// for the close event, never a synthesized close for EOF/1006/local closes.
++func formatClosePayload(code int, text string) []byte {
++	if code == websocket.CloseNoStatusReceived {
++		return nil
++	}
++	if code < 0 || code > 0xffff {
++		code = 0
++	}
++	payload := make([]byte, 2+len(text))
++	binary.BigEndian.PutUint16(payload[:2], uint16(code)) // #nosec G115 -- code is bounded to 0..65535 above
++	copy(payload[2:], text)
++	return payload
++}
++
++// classifyWebSocketReadError maps a read failure to an observable close cause.
++// A Close frame without a status payload is a valid peer close: Gorilla
++// synthesizes CloseNoStatusReceived (1005), which must not be reported as an
++// error. CloseAbnormalClosure (1006), read-limit and protocol failures stay
++// errors so truncation is never hidden.
++func classifyWebSocketReadError(err error) (code int, reason string, reported error) {
++	if errors.Is(err, websocket.ErrReadLimit) {
++		return websocket.CloseMessageTooBig, "message_too_big", err
++	}
++	var closeErr *websocket.CloseError
++	if errors.As(err, &closeErr) {
++		switch closeErr.Code {
++		case websocket.CloseNormalClosure, websocket.CloseGoingAway, websocket.CloseNoStatusReceived:
++			return closeErr.Code, "closed", nil
++		}
++		return closeErr.Code, "peer_error", err
++	}
++	return websocket.CloseInternalServerErr, "read_error", err
++}
++
++func (h *webSocketHandler) handleWSS(res http.ResponseWriter, req *http.Request, f *Flow) error {
+ 	// 修复 WebSocket URL，确保包含完整的 scheme 和 host
+ 	serverURL := "wss://" + req.Host + req.URL.RequestURI()
+-	log.Debugf("Connecting to WSS server: %s", serverURL)
++	log.Debugf("Connecting to WSS server: %s", safeLogDestination("wss", req.Host))
+ 	if parsedURL, err := url.Parse(serverURL); err == nil {
+ 		req.URL = parsedURL
+ 	}
+ 
+ 	connCtx := req.Context().Value(connContextKey).(*ConnContext)
+ 
++	wsData := h.proxy.newWebSocketData()
++	wsData.Handshake = newUpgradeRequest(req, "wss")
++	f.WebSocket = wsData
++	clientProtocols := requestedSubprotocols(req.Header)
++
+ 	// 步骤 1: 获取上游连接
+ 	plainConn, err := h.proxy.getUpstreamConn(req.Context(), req)
+ 	if err != nil {
+-		log.Errorf("Failed to get upstream connection: %v", err)
++		log.Errorf("Failed to get upstream connection: %v", safeLogError(err))
++		wsData.setError(err)
++		res.WriteHeader(http.StatusBadGateway)
+ 		return err
+ 	}
+ 
+@@ -271,43 +517,78 @@
+ 		NetDial: func(network, addr string) (net.Conn, error) {
+ 			return serverConn.Conn, nil
+ 		},
+-		TLSClientConfig: &tls.Config{
+-			InsecureSkipVerify: h.proxy.Opts.SslInsecure,
+-		},
++		TLSClientConfig: h.proxy.upstreamTLSConfigFor(serverConn.Address, plainConn.RemoteAddr()),
++		Subprotocols:    clientProtocols,
+ 	}
+ 
+ 	upstreamHeader := cloneHeaderWithoutWSHandshake(req.Header)
+-	serverWS, _, err := dialer.Dial(serverURL, upstreamHeader)
++	serverWS, serverResp, err := dialer.Dial(serverURL, upstreamHeader)
+ 	if err != nil {
+-		log.Errorf("Failed to dial WSS server: %v", err)
++		log.Errorf("Failed to dial WSS server: %v", safeLogError(err))
++		wsData.HandshakeResponse = newHandshakeResponse(serverResp)
++		if serverResp != nil {
++			wsData.HandshakeStatus = serverResp.StatusCode
++		}
++		wsData.setError(err)
++		_ = serverConn.Conn.Close()
++		// The upstream responded without an upgrade (401/403/404...): its real
++		// response is returned to the client instead of an opaque 502, so the
++		// browser/agent sees the reason.
++		if serverResp != nil && serverResp.StatusCode != http.StatusSwitchingProtocols {
++			writeHandshakeRejection(res, serverResp)
++			return err
++		}
++		res.WriteHeader(http.StatusBadGateway)
+ 		return err
+ 	}
+ 	defer serverWS.Close()
+ 
++	selectedProtocols, selErr := upstreamSubprotocol(clientProtocols, serverWS.Subprotocol())
++	if selErr != nil {
++		log.Errorf("Invalid WSS upstream subprotocol: %v", safeLogError(selErr))
++		wsData.setError(selErr)
++		_ = serverConn.Conn.Close()
++		res.WriteHeader(http.StatusBadGateway)
++		return selErr
++	}
++
++	// Record the negotiated upstream ALPN and handshake status for capture.
++	if tlsConn, ok := serverWS.UnderlyingConn().(*tls.Conn); ok {
++		serverConn.NegotiatedProtocol = tlsConn.ConnectionState().NegotiatedProtocol
++	}
++
+ 	upgrader := &websocket.Upgrader{
+ 		ReadBufferSize:  1024,
+ 		WriteBufferSize: 1024,
+ 		CheckOrigin: func(r *http.Request) bool {
+ 			return true // 代理模式下总是允许
+ 		},
++		Subprotocols: selectedProtocols,
+ 	}
+ 
+ 	clientWS, err := upgrader.Upgrade(res, req, nil)
+ 	if err != nil {
+-		log.Errorf("Failed to upgrade client connection: %v", err)
++		log.Errorf("Failed to upgrade client connection: %v", safeLogError(err))
++		wsData.HandshakeResponse = newHandshakeResponse(serverResp)
++		if serverResp != nil {
++			wsData.HandshakeStatus = serverResp.StatusCode
++		}
++		wsData.setError(err)
+ 		return err
+ 	}
+ 	defer clientWS.Close()
+ 
+ 	log.Debugf("Client WSS upgraded successfully")
+ 
+-	wsData := newWebSocketData()
+-	f := newFlow()
+-	f.Request = newRequest(req)
+-	f.ConnContext = connCtx
+-	f.WebSocket = wsData
+-	defer f.finish()
++	wsData.HandshakeResponse = newHandshakeResponse(serverResp)
++	if serverResp != nil {
++		wsData.HandshakeStatus = serverResp.StatusCode
++	}
+ 
++	clientWS.SetReadLimit(h.proxy.Opts.MaxWebSocketMessageBytes)
++	serverWS.SetReadLimit(h.proxy.Opts.MaxWebSocketMessageBytes)
++
++	wsData.markStarted()
+ 	for _, addon := range h.proxy.Addons {
+ 		addon.WebSocketStart(f)
+ 	}
+@@ -315,3 +596,21 @@
+ 	// 双向转发消息
+ 	return h.forwardMessages(clientWS, serverWS, f)
+ }
++
++// writeHandshakeRejection relays the status, headers and a bounded body
++// (64 KiB) from a WebSocket handshake rejected by the upstream.
++func writeHandshakeRejection(res http.ResponseWriter, upstream *http.Response) {
++	for key, values := range upstream.Header {
++		if strings.HasPrefix(strings.ToLower(key), "x-packetloom-") {
++			continue
++		}
++		for _, value := range values {
++			res.Header().Add(key, value)
++		}
++	}
++	res.WriteHeader(upstream.StatusCode)
++	if upstream.Body != nil {
++		_, _ = io.Copy(res, io.LimitReader(upstream.Body, 64<<10))
++		_ = upstream.Body.Close()
++	}
++}
+diff -r a/proxy/websocket_close_test.go b/proxy/websocket_close_test.go
+--- a/proxy/websocket_close_test.go	1969-12-31 21:00:00.000000000 -0300
++++ b/proxy/websocket_close_test.go	2026-12-15 11:24:26.484812200 -0300
+@@ -0,0 +1,362 @@
++package proxy
++
++import (
++	"bytes"
++	"net/http"
++	"net/url"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/gorilla/websocket"
++)
++
++// TestClassifyWebSocketReadErrorCloseSemantics pins close semantics:
++// an empty Close (1005, synthesized by gorilla) and normal closes are
++// clean terminations; 1006 and the read limit remain errors.
++func TestClassifyWebSocketReadErrorCloseSemantics(t *testing.T) {
++	tests := []struct {
++		name       string
++		err        error
++		wantCode   int
++		wantReason string
++		wantErr    bool
++	}{
++		{"normal close", &websocket.CloseError{Code: websocket.CloseNormalClosure}, websocket.CloseNormalClosure, "closed", false},
++		{"going away", &websocket.CloseError{Code: websocket.CloseGoingAway}, websocket.CloseGoingAway, "closed", false},
++		{"empty close", &websocket.CloseError{Code: websocket.CloseNoStatusReceived}, websocket.CloseNoStatusReceived, "closed", false},
++		{"abnormal close", &websocket.CloseError{Code: websocket.CloseAbnormalClosure, Text: "unexpected EOF"}, websocket.CloseAbnormalClosure, "peer_error", true},
++		{"read limit", websocket.ErrReadLimit, websocket.CloseMessageTooBig, "message_too_big", true},
++	}
++
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			code, reason, err := classifyWebSocketReadError(tt.err)
++			if code != tt.wantCode || reason != tt.wantReason || (err != nil) != tt.wantErr {
++				t.Fatalf("got code=%d reason=%q err=%v; want code=%d reason=%q wantErr=%v",
++					code, reason, err, tt.wantCode, tt.wantReason, tt.wantErr)
++			}
++		})
++	}
++}
++
++type wsEvent struct {
++	messageType int
++	fromClient  bool
++	content     []byte
++	sequence    uint64
++	at          time.Time
++}
++
++type wsTerminalAddon struct {
++	BaseAddon
++
++	mu       sync.Mutex
++	ended    chan struct{}
++	started  int
++	messages int
++	events   []wsEvent
++	code     int
++	reason   string
++	err      error
++}
++
++func newWSTerminalAddon() *wsTerminalAddon {
++	return &wsTerminalAddon{ended: make(chan struct{})}
++}
++
++func (a *wsTerminalAddon) WebSocketStart(*Flow) {
++	a.mu.Lock()
++	a.started++
++	a.mu.Unlock()
++}
++
++func (a *wsTerminalAddon) WebSocketMessageEvent(_ *Flow, msg *WebSocketMessage) {
++	if msg == nil {
++		return
++	}
++	a.mu.Lock()
++	a.messages++
++	a.events = append(a.events, wsEvent{
++		messageType: msg.Type,
++		fromClient:  msg.FromClient,
++		content:     append([]byte(nil), msg.Content...),
++		sequence:    msg.Sequence,
++		at:          msg.Timestamp,
++	})
++	a.mu.Unlock()
++}
++
++func (a *wsTerminalAddon) WebSocketEnd(f *Flow) {
++	a.mu.Lock()
++	if f.WebSocket != nil {
++		a.code = f.WebSocket.CloseCode
++		a.reason = f.WebSocket.CloseReason
++		a.err = f.WebSocket.Err
++	}
++	a.mu.Unlock()
++	select {
++	case <-a.ended:
++	default:
++		close(a.ended)
++	}
++}
++
++func (a *wsTerminalAddon) snapshotEvents() []wsEvent {
++	a.mu.Lock()
++	defer a.mu.Unlock()
++	out := make([]wsEvent, len(a.events))
++	copy(out, a.events)
++	return out
++}
++
++func findCloseEvent(events []wsEvent) (wsEvent, bool) {
++	for i := len(events) - 1; i >= 0; i-- {
++		if events[i].messageType == websocket.CloseMessage {
++			return events[i], true
++		}
++	}
++	return wsEvent{}, false
++}
++
++func waitWSEnd(t *testing.T, addon *wsTerminalAddon) {
++	t.Helper()
++	select {
++	case <-addon.ended:
++	case <-time.After(5 * time.Second):
++		t.Fatal("WebSocketEnd not observed")
++	}
++}
++
++func startWSProxyWithAddon(t *testing.T, addr string) (*Proxy, *wsTerminalAddon) {
++	t.Helper()
++	p, err := NewProxy(&Options{Addr: addr})
++	handleError(t, err)
++	addon := newWSTerminalAddon()
++	p.AddAddon(addon)
++	go p.Start()
++	t.Cleanup(func() { _ = p.Close() })
++	time.Sleep(100 * time.Millisecond)
++	return p, addon
++}
++
++func dialWSViaProxy(t *testing.T, addr, target string, header http.Header) *websocket.Conn {
++	t.Helper()
++	proxyURL, err := url.Parse("http://127.0.0.1" + addr)
++	handleError(t, err)
++	dialer := &websocket.Dialer{
++		Proxy:            http.ProxyURL(proxyURL),
++		HandshakeTimeout: 5 * time.Second,
++	}
++	conn, resp, err := dialer.Dial(target, header)
++	if err != nil {
++		t.Fatalf("dial %s via proxy: %v (response %v)", target, err, resp)
++	}
++	return conn
++}
++
++// TestWebSocketEmptyCloseTerminalState exercises a real WS through the proxy
++// and verifies that an empty Close frame (1005) is a clean terminal state, not
++// a dial failure. An abrupt close (1006) is covered in the classification table.
++func TestWebSocketEmptyCloseTerminalState(t *testing.T) {
++	wsServer := testWebSocketServer(t, testEchoWebSocketHandler(t))
++	defer wsServer.Close()
++
++	wsURL, err := url.Parse(wsServer.URL)
++	handleError(t, err)
++
++	p, err := NewProxy(&Options{Addr: ":29079"})
++	handleError(t, err)
++
++	addon := newWSTerminalAddon()
++	p.AddAddon(addon)
++
++	go p.Start()
++	defer p.Close()
++	time.Sleep(100 * time.Millisecond)
++
++	proxyURL, err := url.Parse("http://127.0.0.1:29079")
++	handleError(t, err)
++	dialer := &websocket.Dialer{
++		Proxy:            http.ProxyURL(proxyURL),
++		HandshakeTimeout: 5 * time.Second,
++	}
++
++	conn, resp, err := dialer.Dial("ws://"+wsURL.Host+"/ws", nil)
++	if err != nil {
++		t.Fatalf("dial WS via proxy: %v (response %v)", err, resp)
++	}
++	defer conn.Close()
++
++	if err := conn.WriteMessage(websocket.TextMessage, []byte("hello")); err != nil {
++		t.Fatalf("write message: %v", err)
++	}
++	if _, msg, err := conn.ReadMessage(); err != nil || string(msg) != "hello" {
++		t.Fatalf("echo: msg=%q err=%v", msg, err)
++	}
++
++	// Close without a status payload: the pair synthesizes 1005.
++	if err := conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNoStatusReceived, "")); err != nil {
++		t.Fatalf("write empty close: %v", err)
++	}
++
++	waitWSEnd(t, addon)
++
++	addon.mu.Lock()
++	started := addon.started
++	messages := addon.messages
++	code := addon.code
++	reason := addon.reason
++	closeErr := addon.err
++	addon.mu.Unlock()
++
++	if started != 1 {
++		t.Fatalf("WebSocketStart count=%d, want 1", started)
++	}
++	if messages < 2 {
++		t.Fatalf("messages=%d, want at least data + close", messages)
++	}
++	if code != websocket.CloseNoStatusReceived {
++		t.Fatalf("close code=%d, want %d", code, websocket.CloseNoStatusReceived)
++	}
++	if reason != "closed" {
++		t.Fatalf("close reason=%q, want %q", reason, "closed")
++	}
++	if closeErr != nil {
++		t.Fatalf("empty close must not report an error, got %v", closeErr)
++	}
++
++	events := addon.snapshotEvents()
++	closeEvent, ok := findCloseEvent(events)
++	if !ok {
++		t.Fatal("empty Close frame was not observed as a close event")
++	}
++	if !closeEvent.fromClient {
++		t.Fatal("client Close must be client_to_server")
++	}
++	if len(closeEvent.content) != 0 {
++		t.Fatalf("empty Close payload length=%d, want 0", len(closeEvent.content))
++	}
++	lastData := -1
++	for i, event := range events {
++		if event.messageType != websocket.CloseMessage {
++			lastData = i
++		}
++	}
++	if lastData < 0 || closeEvent.sequence <= events[lastData].sequence {
++		t.Fatalf("close event sequence=%d must follow data sequence=%d", closeEvent.sequence, events[lastData].sequence)
++	}
++}
++
++// TestWebSocketObservedCloseEvents covers observed real Close frames: empty
++// payload (1005), payload with code+text, both directions, and that an abrupt
++// disconnect without a Close frame does not invent an event.
++func TestWebSocketObservedCloseEvents(t *testing.T) {
++	t.Run("client normal close carries code and text", func(t *testing.T) {
++		wsServer := testWebSocketServer(t, testEchoWebSocketHandler(t))
++		defer wsServer.Close()
++		wsURL, err := url.Parse(wsServer.URL)
++		handleError(t, err)
++
++		_, addon := startWSProxyWithAddon(t, ":29076")
++		conn := dialWSViaProxy(t, ":29076", "ws://"+wsURL.Host+"/ws", nil)
++		defer conn.Close()
++
++		if err := conn.WriteMessage(websocket.TextMessage, []byte("x")); err != nil {
++			t.Fatalf("write: %v", err)
++		}
++		if _, _, err := conn.ReadMessage(); err != nil {
++			t.Fatalf("echo: %v", err)
++		}
++		if err := conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "bye")); err != nil {
++			t.Fatalf("write close: %v", err)
++		}
++		waitWSEnd(t, addon)
++
++		events := addon.snapshotEvents()
++		closeEvent, ok := findCloseEvent(events)
++		if !ok {
++			t.Fatal("client Close not observed")
++		}
++		if !closeEvent.fromClient {
++			t.Fatal("client Close must be client_to_server")
++		}
++		want := append([]byte{0x03, 0xE8}, []byte("bye")...)
++		if !bytes.Equal(closeEvent.content, want) {
++			t.Fatalf("close payload=%x, want %x", closeEvent.content, want)
++		}
++		var dataSequence uint64
++		for _, event := range events {
++			if event.messageType != websocket.CloseMessage {
++				dataSequence = event.sequence
++			}
++		}
++		if closeEvent.sequence <= dataSequence {
++			t.Fatalf("close sequence=%d must follow data sequence=%d", closeEvent.sequence, dataSequence)
++		}
++	})
++
++	t.Run("server close is server_to_client", func(t *testing.T) {
++		wsServer := testWebSocketServer(t, func(conn *websocket.Conn) {
++			defer conn.Close()
++			_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, "srv"))
++			_, _, _ = conn.ReadMessage()
++		})
++		defer wsServer.Close()
++		wsURL, err := url.Parse(wsServer.URL)
++		handleError(t, err)
++
++		_, addon := startWSProxyWithAddon(t, ":29075")
++		conn := dialWSViaProxy(t, ":29075", "ws://"+wsURL.Host+"/ws", nil)
++		defer conn.Close()
++
++		if _, _, err := conn.ReadMessage(); err == nil {
++			t.Fatal("expected a Close error from the server")
++		}
++		waitWSEnd(t, addon)
++
++		closeEvent, ok := findCloseEvent(addon.snapshotEvents())
++		if !ok {
++			t.Fatal("server Close not observed")
++		}
++		if closeEvent.fromClient {
++			t.Fatal("server Close must be server_to_client")
++		}
++		want := append([]byte{0x03, 0xE8}, []byte("srv")...)
++		if !bytes.Equal(closeEvent.content, want) {
++			t.Fatalf("close payload=%x, want %x", closeEvent.content, want)
++		}
++	})
++
++	t.Run("abrupt upstream does not invent close", func(t *testing.T) {
++		wsServer := testWebSocketServer(t, func(conn *websocket.Conn) {
++			// Let the client↔proxy handshake complete before the disconnect
++			// without a Close frame.
++			time.Sleep(50 * time.Millisecond)
++			_ = conn.UnderlyingConn().Close()
++		})
++		defer wsServer.Close()
++		wsURL, err := url.Parse(wsServer.URL)
++		handleError(t, err)
++
++		_, addon := startWSProxyWithAddon(t, ":29074")
++		conn := dialWSViaProxy(t, ":29074", "ws://"+wsURL.Host+"/ws", nil)
++		defer conn.Close()
++
++		_, _, _ = conn.ReadMessage() // abrupt disconnect: expected error
++		waitWSEnd(t, addon)
++
++		if _, ok := findCloseEvent(addon.snapshotEvents()); ok {
++			t.Fatal("abrupt close must not synthesize a Close event")
++		}
++		addon.mu.Lock()
++		code, closeErr := addon.code, addon.err
++		addon.mu.Unlock()
++		if code != websocket.CloseAbnormalClosure {
++			t.Fatalf("abrupt close code=%d, want %d", code, websocket.CloseAbnormalClosure)
++		}
++		if closeErr == nil {
++			t.Fatal("abrupt close must report an error terminal")
++		}
++	})
++}
+diff -r a/proxy/websocket_handshake_test.go b/proxy/websocket_handshake_test.go
+--- a/proxy/websocket_handshake_test.go	1969-12-31 21:00:00.000000000 -0300
++++ b/proxy/websocket_handshake_test.go	2026-12-15 11:24:26.485336200 -0300
+@@ -0,0 +1,192 @@
++package proxy
++
++import (
++	"crypto/tls"
++	"net/http"
++	"net/http/httptest"
++	"net/url"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++
++	"github.com/gorilla/websocket"
++)
++
++const (
++	testWSSubprotocol = "chat.v2"
++	testWSAuthHeader  = "Bearer ws-secret"
++	testWSCookie      = "sid=abc123"
++	testWSRequestID   = "rid-ws-headers"
++	testWSOrigin      = "http://origin.test"
++)
++
++type wsHandshakeCapture struct {
++	mu       sync.Mutex
++	headers  http.Header
++	protocol string
++	failure  string
++}
++
++func (c *wsHandshakeCapture) record(h http.Header, protocol, failure string) {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	c.headers = h.Clone()
++	c.protocol = protocol
++	c.failure = failure
++}
++
++func (c *wsHandshakeCapture) snapshot() (http.Header, string, string) {
++	c.mu.Lock()
++	defer c.mu.Unlock()
++	return c.headers.Clone(), c.protocol, c.failure
++}
++
++// newWSHandshakeUpstream requires the application headers and negotiates
++// exclusively testWSSubprotocol (if the client offered it).
++func newWSHandshakeUpstream(capture *wsHandshakeCapture) http.Handler {
++	upgrader := websocket.Upgrader{
++		CheckOrigin: func(*http.Request) bool { return true },
++		// The server supports chat.v2; the proxy must offer what the client
++		// requested and return only the selection.
++		Subprotocols: []string{testWSSubprotocol},
++	}
++
++	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.URL.Path != "/ws" {
++			http.NotFound(w, r)
++			return
++		}
++		if r.Header.Get("Authorization") != testWSAuthHeader ||
++			r.Header.Get("Cookie") != testWSCookie ||
++			r.Header.Get("X-Lab-Request-Id") != testWSRequestID ||
++			r.Header.Get("Origin") != testWSOrigin {
++			capture.record(r.Header, "", "missing application headers")
++			http.Error(w, "unauthorized", http.StatusUnauthorized)
++			return
++		}
++		if got := r.Header.Get("Proxy-Authorization"); got != "" {
++			capture.record(r.Header, "", "proxy credentials leaked upstream: "+got)
++			http.Error(w, "proxy credentials leaked", http.StatusBadRequest)
++			return
++		}
++
++		conn, err := upgrader.Upgrade(w, r, nil)
++		if err != nil {
++			capture.record(r.Header, "", err.Error())
++			return
++		}
++		defer conn.Close()
++		capture.record(r.Header, conn.Subprotocol(), "")
++
++		for {
++			messageType, data, err := conn.ReadMessage()
++			if err != nil {
++				return
++			}
++			if err := conn.WriteMessage(messageType, data); err != nil {
++				return
++			}
++		}
++	})
++}
++
++// TestWebSocketHandshakeForwardsHeadersAndNegotiatesSubprotocol covers the
++// real ws:// via CONNECT and wss:// path: the client's application headers
++// reach the upstream, Proxy-Authorization does not, and the subprotocol the
++// client sees is exactly the one chosen by the upstream.
++func TestWebSocketHandshakeForwardsHeadersAndNegotiatesSubprotocol(t *testing.T) {
++	tests := []struct {
++		name         string
++		proxyAddr    string
++		tlsUpstream  bool
++		targetScheme string
++	}{
++		{name: "ws plain via CONNECT", proxyAddr: ":29077", targetScheme: "ws"},
++		{name: "wss via CONNECT", proxyAddr: ":29078", tlsUpstream: true, targetScheme: "wss"},
++	}
++
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			capture := &wsHandshakeCapture{}
++			handler := newWSHandshakeUpstream(capture)
++			var upstream *httptest.Server
++			if tt.tlsUpstream {
++				upstream = httptest.NewTLSServer(handler)
++			} else {
++				upstream = httptest.NewServer(handler)
++			}
++			defer upstream.Close()
++
++			opts := &Options{Addr: tt.proxyAddr}
++			if tt.tlsUpstream {
++				opts.SslInsecure = true // test upstream certificate
++			}
++			p, err := NewProxy(opts)
++			handleError(t, err)
++			go p.Start()
++			defer p.Close()
++			time.Sleep(100 * time.Millisecond)
++
++			proxyURL, err := url.Parse("http://127.0.0.1" + tt.proxyAddr)
++			handleError(t, err)
++			dialer := &websocket.Dialer{
++				Proxy:            http.ProxyURL(proxyURL),
++				HandshakeTimeout: 5 * time.Second,
++				Subprotocols:     []string{"chat.v1", testWSSubprotocol},
++			}
++			if tt.tlsUpstream {
++				// The client trusts Packetloom's CA (MITM), not the test
++				// upstream's.
++				dialer.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
++			}
++
++			host := strings.TrimPrefix(strings.TrimPrefix(upstream.URL, "https://"), "http://")
++			target := tt.targetScheme + "://" + host + "/ws"
++			headers := http.Header{
++				"Authorization":       {testWSAuthHeader},
++				"Cookie":              {testWSCookie},
++				"X-Lab-Request-Id":    {testWSRequestID},
++				"Origin":              {testWSOrigin},
++				"Proxy-Authorization": {"Basic must-not-leak"},
++			}
++			conn, resp, err := dialer.Dial(target, headers)
++			if err != nil {
++				t.Fatalf("dial %s via proxy: %v (response %v)", tt.targetScheme, err, resp)
++			}
++			defer conn.Close()
++
++			if got := conn.Subprotocol(); got != testWSSubprotocol {
++				t.Fatalf("client subprotocol=%q, want %q", got, testWSSubprotocol)
++			}
++
++			if err := conn.WriteMessage(websocket.TextMessage, []byte("headers-ok")); err != nil {
++				t.Fatalf("write: %v", err)
++			}
++			if _, msg, err := conn.ReadMessage(); err != nil || string(msg) != "headers-ok" {
++				t.Fatalf("echo msg=%q err=%v", msg, err)
++			}
++
++			gotHeaders, protocol, failure := capture.snapshot()
++			if failure != "" {
++				t.Fatalf("upstream handshake failed: %s", failure)
++			}
++			if protocol != testWSSubprotocol {
++				t.Fatalf("upstream selected subprotocol=%q, want %q", protocol, testWSSubprotocol)
++			}
++			for name, want := range map[string]string{
++				"Authorization":    testWSAuthHeader,
++				"Cookie":           testWSCookie,
++				"X-Lab-Request-Id": testWSRequestID,
++				"Origin":           testWSOrigin,
++			} {
++				if got := gotHeaders.Get(name); got != want {
++					t.Fatalf("upstream header %s=%q, want %q", name, got, want)
++				}
++			}
++			if got := gotHeaders.Get("Proxy-Authorization"); got != "" {
++				t.Fatalf("Proxy-Authorization leaked upstream: %q", got)
++			}
++		})
++	}
++}

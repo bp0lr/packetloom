@@ -1,0 +1,128 @@
+# Example single-owner cloud deployment.
+#
+# WARNING: an unauthenticated MITM proxy is an open relay. This example requires
+# an owner key secret, TLS, client CIDRs and exact Host allowlists. Review the
+# values before starting and never commit real secrets or keys.
+#
+# Required environment:
+#   PACKETLOOM_KEY_FILE_HOST      host path to the owner key file (64-hex/base64)
+#   PACKETLOOM_TLS_CERT_HOST      host path to the TLS certificate chain
+#   PACKETLOOM_TLS_KEY_HOST       host path to the TLS private key
+#   PACKETLOOM_ALLOWED_CLIENTS    comma-separated client CIDRs, e.g. 203.0.113.10/32,127.0.0.1/32
+#   PACKETLOOM_API_ALLOWED_HOSTS  exact Host values, e.g. packetloom.example.com:18081,127.0.0.1:18081
+#
+# The TLS certificate must be valid for the public hostname and include
+# 127.0.0.1/localhost if the container healthcheck uses https://127.0.0.1.
+name: packetloom-cloud
+
+services:
+  packetloom-init:
+    image: debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+    security_opt:
+      - no-new-privileges:true
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        umask 077
+        mkdir -p /vol/secrets /vol/data
+        chown 10001:10001 /vol/secrets /vol/data
+        chmod 0700 /vol/secrets /vol/data
+        cp /src/key /vol/secrets/packetloom-key
+        cp /src/tls.crt /vol/secrets/tls.crt
+        cp /src/tls.key /vol/secrets/tls.key
+        chown 10001:10001 /vol/secrets/packetloom-key /vol/secrets/tls.crt /vol/secrets/tls.key
+        chmod 0600 /vol/secrets/packetloom-key /vol/secrets/tls.key
+        chmod 0644 /vol/secrets/tls.crt
+    volumes:
+      - type: bind
+        source: ${PACKETLOOM_KEY_FILE_HOST:?set host key path}
+        target: /src/key
+        read_only: true
+      - type: bind
+        source: ${PACKETLOOM_TLS_CERT_HOST:?set host TLS cert path}
+        target: /src/tls.crt
+        read_only: true
+      - type: bind
+        source: ${PACKETLOOM_TLS_KEY_HOST:?set host TLS key path}
+        target: /src/tls.key
+        read_only: true
+      - type: volume
+        source: packetloom-secrets
+        target: /vol/secrets
+      - type: volume
+        source: packetloom-data
+        target: /vol/data
+
+  packetloom:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      target: packetloom
+    command: ["serve"]
+    restart: unless-stopped
+    user: "10001:10001"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    environment:
+      TZ: UTC
+      PACKETLOOM_DATA_DIR: /data
+      PACKETLOOM_PROXY_ADDR: 0.0.0.0:18080
+      PACKETLOOM_API_ADDR: 0.0.0.0:18081
+      PACKETLOOM_KEY_FILE: /run/secrets/packetloom-key
+      PACKETLOOM_TLS_CERT: /run/secrets/tls.crt
+      PACKETLOOM_TLS_KEY: /run/secrets/tls.key
+      PACKETLOOM_FEATURES: "core,search,auth,tls,scope,redaction,limits,network_guard"
+      PACKETLOOM_ALLOWED_CLIENTS: ${PACKETLOOM_ALLOWED_CLIENTS:?set client CIDR allowlist}
+      PACKETLOOM_API_ALLOWED_HOSTS: ${PACKETLOOM_API_ALLOWED_HOSTS:?set exact Host allowlist}
+      PACKETLOOM_UPSTREAM_INSECURE: "false"
+      PACKETLOOM_UPSTREAM_INSECURE_PRIVATE: "false"
+    ports:
+      - "18080:18080"
+      - "18081:18081"
+    volumes:
+      - type: volume
+        source: packetloom-data
+        target: /data
+      - type: volume
+        source: packetloom-secrets
+        target: /run/secrets
+        read_only: true
+    depends_on:
+      packetloom-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD
+        - /usr/local/bin/packetloom
+        - healthcheck
+        - --url
+        - https://127.0.0.1:18081/readyz
+        - --cacert
+        - /run/secrets/tls.crt
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    mem_limit: 1g
+    cpus: 2.0
+    pids_limit: 512
+    stop_grace_period: 40s
+
+volumes:
+  packetloom-data:
+  packetloom-secrets:

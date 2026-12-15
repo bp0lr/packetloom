@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+
+if [ -n "${REFERENCE_GATE_DENYLIST:-}" ]; then
+  exec go run ./cmd/reference-gate --denylist "$REFERENCE_GATE_DENYLIST" --hashes .reference-gate.hashes
+fi
+exec go run ./cmd/reference-gate --hashes .reference-gate.hashes
